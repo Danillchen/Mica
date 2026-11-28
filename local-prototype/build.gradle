@@ -1,0 +1,36 @@
+def kotlinHome = providers.gradleProperty('kotlinHome').get()
+def java17 = new File(providers.gradleProperty('jdk17').get(), 'bin/java.exe')
+def stdlib = new File(kotlinHome, 'lib/kotlin-stdlib.jar')
+def mainClasses = layout.buildDirectory.dir('classes/main')
+def testClasses = layout.buildDirectory.dir('classes/test')
+
+def compileKotlin = { name, source, target, extra ->
+    tasks.register(name, Exec) {
+        def sources = fileTree(source).matching { include '**/*.kt' }
+        def output = target.get().asFile
+        inputs.files(sources, stdlib, extra)
+        outputs.dir(output)
+        executable java17
+        args '-XX:-UsePerfData', '-cp', new File(kotlinHome, 'lib/*'),
+            'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
+            '-jvm-target', '17', '-Werror', '-classpath', files(stdlib, extra).asPath,
+            '-d', output
+        args sources.files.sort()
+    }
+}
+compileKotlin('compilePrototype', 'src/main/kotlin', mainClasses, [])
+compileKotlin('compileChecks', 'src/test/kotlin', testClasses, mainClasses).configure {
+    dependsOn 'compilePrototype'
+}
+tasks.register('assemble') { dependsOn 'compilePrototype' }
+
+['verifyPrototype': 'PrototypeChecksKt', 'benchmarkPrototype': 'BenchmarkKt'].each { taskName, entry ->
+    tasks.register(taskName, JavaExec) {
+        dependsOn 'compileChecks'
+        executable java17
+        jvmArgs '-XX:-UsePerfData'
+        classpath = files(mainClasses, testClasses, stdlib)
+        mainClass = "app.mica.prototype.${entry}"
+        args layout.buildDirectory.dir('test-tls').get().asFile
+    }
+}

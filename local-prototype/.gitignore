@@ -1,0 +1,7 @@
+/build/
+/.gradle/
+*.p12
+*.jks
+*.pem
+*.key
+*.log
