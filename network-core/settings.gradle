@@ -1,0 +1,3 @@
+rootProject.name = 'mica-network-core'
+include ':protocol-core'
+project(':protocol-core').projectDir = file('../protocol-core')

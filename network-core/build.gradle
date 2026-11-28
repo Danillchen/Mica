@@ -1,0 +1,47 @@
+apply plugin: 'base'
+
+def kotlinHome = providers.gradleProperty('kotlinHome').get()
+def java17 = new File(providers.gradleProperty('jdk17').get(), 'bin/java.exe')
+def protocol = project(':protocol-core')
+evaluationDependsOn(':protocol-core')
+def coreJar = protocol.tasks.named('coreJar')
+def deps = files(new File(kotlinHome, 'lib/kotlin-stdlib.jar'), coreJar)
+def runtimeDeps = files(deps, providers.gradleProperty('gsonJar').get(),
+    protocol.layout.buildDirectory.file('deps/msgpack-core-0.9.12.jar'))
+def mainClasses = layout.buildDirectory.dir('classes/main')
+def testClasses = layout.buildDirectory.dir('classes/test')
+
+def compile = { name, source, target, extra ->
+    tasks.register(name, Exec) {
+        dependsOn coreJar
+        def sources = fileTree(source).matching { include '**/*.kt' }
+        inputs.files(sources, deps, extra)
+        outputs.dir(target)
+        executable java17
+        args '-XX:-UsePerfData', '-cp', new File(kotlinHome, 'lib/*'),
+            'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-Werror',
+            '-jvm-target', '17', '-classpath', files(deps, extra).asPath, '-d', target.get().asFile
+        if (name == 'compileIntegration') args "-Xfriend-paths=${mainClasses.get().asFile}"
+        args sources.files.sort()
+    }
+}
+compile('compileNetwork', 'src/main/kotlin', mainClasses, [])
+compile('compileIntegration', 'src/test/kotlin', testClasses, mainClasses).configure { dependsOn 'compileNetwork' }
+tasks.register('networkJar', Jar) {
+    dependsOn 'compileNetwork'
+    archiveBaseName = 'mica-network-core'
+    from mainClasses
+}
+tasks.named('assemble') { dependsOn 'networkJar' }
+
+['verifyNetwork': 'ChecksKt', 'demoNetwork': 'FixtureKt'].each { name, entry ->
+    tasks.register(name, JavaExec) {
+        dependsOn 'compileIntegration'
+        executable java17
+        jvmArgs '-XX:-UsePerfData', '-Xmx128m'
+        classpath = files(runtimeDeps, mainClasses, testClasses)
+        mainClass = "mica.network.${entry}"
+        args file('../websocket-prototype/build/test-tls')
+    }
+}
+tasks.named('check') { dependsOn 'verifyNetwork' }
