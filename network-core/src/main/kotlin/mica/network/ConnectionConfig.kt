@@ -7,11 +7,14 @@ import javax.net.ssl.SSLContext
 internal sealed interface Launch {
     data class Local(val port: Int, val truststore: Path) : Launch
     data class Real(val launchConfirmed: Boolean) : Launch
+    data class Mobile(val launchConfirmed: Boolean) : Launch
 
     companion object {
         fun parse(args: Array<String>): Launch? {
             if (args.contentEquals(arrayOf("--real"))) return Real(launchConfirmed = false)
             if (args.contentEquals(arrayOf("--real", "--confirm-launch"))) return Real(launchConfirmed = true)
+            if (args.contentEquals(arrayOf("--mobile"))) return Mobile(launchConfirmed = false)
+            if (args.contentEquals(arrayOf("--mobile", "--confirm-launch"))) return Mobile(launchConfirmed = true)
             if (args.size != 3 || args[0] != "--local") return null
             val port = args[1].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             return runCatching { Local(port, Path.of(args[2])) }.getOrNull()

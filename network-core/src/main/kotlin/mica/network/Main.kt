@@ -20,10 +20,11 @@ fun loopbackTrust(path: Path): SSLContext {
 fun main(args: Array<String>) {
     val launch = when (val mode = Launch.parse(args)) {
         null -> {
-            println("Usage: mica.network.MainKt --local <loopback-port> <test-truststore.p12> | --real [--confirm-launch]")
+            println("Usage: mica.network.MainKt --local <loopback-port> <test-truststore.p12> | --real [--confirm-launch] | --mobile [--confirm-launch]")
             kotlin.system.exitProcess(2)
         }
         is Launch.Real -> mode
+        is Launch.Mobile -> runMobile(mode.launchConfirmed)
         is Launch.Local -> mode
     }
     if (launch is Launch.Real && !launch.launchConfirmed) {
@@ -37,6 +38,7 @@ fun main(args: Array<String>) {
     val log = ProtocolLog { println(it) }
     val result = runCatching {
         val network = when (launch) {
+            is Launch.Mobile -> error("Mobile mode is handled separately")
             is Launch.Local -> Network(LoopbackWss(loopbackTrust(launch.truststore), launch.port), log)
             is Launch.Real -> {
                 println(FirstRealLogin.permissionNotice)
@@ -55,6 +57,7 @@ fun main(args: Array<String>) {
                     if (network.transportEstablished) println("TLS and WSS established; application session failed.")
                     else if (error.problem == NetworkProblem.WEBSOCKET) println("TLS established; WebSocket upgrade rejected.")
                     println("Connection result: ${error.problem}")
+                    error.httpStatus?.let { println("WebSocket HTTP status: $it") }
                     throw error
                 }
                 println("TLS and WSS established; application session opened.")
@@ -78,4 +81,59 @@ fun main(args: Array<String>) {
         kotlin.system.exitProcess(1)
     }
     println(if (launch is Launch.Local) "Local integrated client completed" else "Trial finished; connection closed.")
+}
+
+private fun runMobile(confirmed: Boolean): Nothing {
+    if (!confirmed) {
+        println("No connection attempted. Use --mobile --confirm-launch only when ready for one trial.")
+        kotlin.system.exitProcess(3)
+    }
+    val console = System.console()
+    if (console == null) {
+        println("No connection attempted. A local terminal without input redirection is required.")
+        kotlin.system.exitProcess(3)
+    }
+    println(FirstRealLogin.permissionNotice)
+    val wire = MobileTls(MobileTarget.real(confirmed))
+    val network = Network(wire, ProtocolLog { println(it) }, MaxMobileContract())
+    val hook = Thread({ network.close() }, "mica-mobile-cancel")
+    val runtime = Runtime.getRuntime()
+    runtime.addShutdownHook(hook)
+    var stage = "application session"
+    val status = try {
+        network.start()
+        println("TCP and TLS established; application session opened.")
+        stage = "phone authorization"
+        var authorizationStep = "code request"
+        val flow = PhoneAuthorization { request ->
+            stage = "phone authorization: $authorizationStep"
+            network.request(request.opcode, request.body, 10_000).get(11, TimeUnit.SECONDS)
+        }
+        val result = flow.login({ input ->
+            val prompt = when (input) {
+                PhoneInput.NUMBER -> "Phone in international format (hidden): "
+                PhoneInput.CODE -> { authorizationStep = "code verification"; "Confirmation code (hidden): " }
+                PhoneInput.PASSWORD -> { authorizationStep = "additional password"; "Additional password (hidden): " }
+            }
+            console.readPassword("%s", prompt)
+        }, { println(it) })
+        println("Authorization result: $result")
+        if (result == PhoneResult.ACCESS_REQUIRED) println("Server reported an explicit access requirement.")
+        if (result == PhoneResult.AUTHORIZED) 0 else 1
+    } catch (error: Exception) {
+        val cause = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+        val failure = network.failure ?: cause.filterIsInstance<NetworkFailure>().firstOrNull()?.problem
+            ?: if (cause.any { it is java.util.concurrent.TimeoutException ||
+                    it is mica.protocol.ExchangeException && it.result == mica.protocol.ExchangeResult.TIMEOUT }) {
+                NetworkProblem.TIMEOUT
+            } else NetworkProblem.TRANSPORT
+        println("Transport status: TCP=${wire.tcpEstablished}; TLS=${wire.tlsEstablished}")
+        println("Stopped at $stage: $failure")
+        1
+    } finally {
+        network.close()
+        runCatching { runtime.removeShutdownHook(hook) }
+    }
+    println("Local connection closed.")
+    kotlin.system.exitProcess(status)
 }

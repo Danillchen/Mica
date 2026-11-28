@@ -1,0 +1,203 @@
+package mica.network
+
+import mica.protocol.*
+import java.io.DataInputStream
+import java.io.EOFException
+import java.net.InetAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.util.concurrent.*
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocket
+
+private fun serverContext(directory: Path, certificate: String): SSLContext {
+    val password = "changeit".toCharArray()
+    val key = KeyStore.getInstance("PKCS12")
+    Files.newInputStream(directory.resolve("$certificate.p12")).use { key.load(it, password) }
+    val manager = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+    manager.init(key, password)
+    return SSLContext.getInstance("TLS").apply { init(manager.keyManagers, null, null) }
+}
+
+private fun peer(
+    directory: Path,
+    certificate: String = "server",
+    script: (SSLSocket) -> Unit,
+    client: (Int) -> Unit
+) {
+    val context = serverContext(directory, certificate)
+    val bound = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
+    context.serverSocketFactory.createServerSocket(0, 8, bound).use { server ->
+        server.soTimeout = 3000
+        val worker = Executors.newSingleThreadExecutor()
+        val future = worker.submit {
+            (server.accept() as SSLSocket).use { socket ->
+                socket.soTimeout = 3000
+                script(socket)
+            }
+        }
+        try {
+            client(server.localPort)
+            future.get(4, TimeUnit.SECONDS)
+        } finally {
+            server.close()
+            worker.shutdownNow()
+        }
+    }
+}
+
+private fun SSLSocket.packet(): Packet {
+    val input = DataInputStream(inputStream)
+    val header = ByteArray(Limits.HEADER)
+    input.readFully(header)
+    val size = PacketCodec.payloadLength(header)
+    val bytes = header.copyOf(Limits.HEADER + size)
+    input.readFully(bytes, Limits.HEADER, size)
+    return PacketCodec.decode(bytes)
+}
+
+private fun SSLSocket.reply(request: Packet, body: Value = LocalContract.fields()) {
+    val bytes = PacketCodec.encode(request.copy(command = 1, body = body))
+    outputStream.write(bytes)
+    outputStream.flush()
+}
+
+private fun expect(problem: NetworkProblem, action: () -> Unit) {
+    val failure = runCatching(action).exceptionOrNull()
+    check((failure as? NetworkFailure)?.problem == problem) { "Expected $problem" }
+}
+
+fun main(args: Array<String>) {
+    val directory = Path.of(args.single())
+    val trust = loopbackTrust(directory.resolve("trust.p12"))
+    check(Launch.parse(arrayOf("--mobile")) == Launch.Mobile(false))
+    check(Launch.parse(arrayOf("--mobile", "--confirm-launch")) == Launch.Mobile(true))
+    check(runCatching { MobileTarget.real(false) }.isFailure)
+    println("PASS explicit mobile mode and launch confirmation")
+
+    peer(directory, script = { socket ->
+        val opening = socket.packet()
+        check(opening.opcode == 6 && opening.sequence == 1)
+        val body = opening.body as Value.Object
+        check(body.fields.keys == setOf("deviceId", "clientSessionId", "mt_instanceid", "userAgent"))
+        check(body.fields["userAgent"] == LocalContract.fields("deviceName" to Value.Text("Mica")))
+        val response = PacketCodec.encode(opening.copy(command = 1, body = LocalContract.fields()))
+        for (byte in response) {
+            socket.outputStream.write(byte.toInt())
+            socket.outputStream.flush()
+        }
+        val first = socket.packet()
+        val second = socket.packet()
+        socket.outputStream.write(PacketCodec.encode(second.copy(command = 1)) +
+            PacketCodec.encode(Packet(10, 0, 0, 99, Value.Nil)) +
+            PacketCodec.encode(first.copy(command = 1)))
+        socket.outputStream.flush()
+        check(socket.inputStream.read() == -1)
+    }, client = { port ->
+        Network(MobileTls(MobileTarget.local(port, trust)), ProtocolLog {}, MaxMobileContract()).use { net ->
+            net.start()
+            val first = net.request(41)
+            val second = net.request(42)
+            check(second.get(2, TimeUnit.SECONDS).opcode == 42)
+            check(first.get(2, TimeUnit.SECONDS).opcode == 41)
+            check(net.pollEvent()?.opcode == 99)
+        }
+    })
+    println("PASS TCP/TLS + fragmented and coalesced packets, correlation, events and close")
+
+    for ((label, problem, bytes) in listOf(
+        Triple("oversize", NetworkProblem.SIZE, ByteArray(10).apply { this[7] = 0x01; this[9] = 0x01 }),
+        Triple("compressed", NetworkProblem.COMPRESSION, ByteArray(10).apply { this[6] = 1 }),
+        Triple("partial", NetworkProblem.TIMEOUT, byteArrayOf(10, 1)),
+        Triple("truncated", NetworkProblem.FORMAT, byteArrayOf(10, 1, 0))
+    )) {
+        peer(directory, script = { socket ->
+            socket.reply(socket.packet())
+            socket.packet()
+            socket.outputStream.write(bytes)
+            socket.outputStream.flush()
+            if (label != "truncated") check(socket.inputStream.read() == -1)
+        }, client = { port ->
+            Network(MobileTls(MobileTarget.local(port, trust), timeoutMs = 550), ProtocolLog {}, MaxMobileContract()).use { net ->
+                net.start()
+                val result = net.request(41, timeoutMs = 2000)
+                check(runCatching { result.get(3, TimeUnit.SECONDS) }.isFailure)
+                check(net.failure == problem)
+            }
+        })
+        println("PASS bounded header handling: $label")
+    }
+
+    for (certificate in listOf("other", "wrong-name")) {
+        peer(directory, certificate, script = { socket ->
+            check(runCatching { socket.startHandshake() }.isFailure)
+        }, client = { port ->
+            Network(MobileTls(MobileTarget.local(port, trust)), ProtocolLog {}, MaxMobileContract()).use {
+                expect(NetworkProblem.TLS) { it.start() }
+            }
+        })
+    }
+    println("PASS certificate trust and endpoint identification")
+
+    fun response(vararg values: Pair<String, Value>, command: Int = 1) =
+        Packet(10, command, 0, 0, LocalContract.fields(*values))
+    val login = Value.Object(mapOf("LOGIN" to Value.Object(mapOf("token" to Value.Text("synthetic-login-marker")))))
+    fun authCase(checkResponse: Packet, expected: PhoneResult, password: Boolean = false) {
+        val number = "+12025550101".toCharArray() // Reserved fictional number; no network in this test.
+        val code = "000000".toCharArray()
+        val secret = "synthetic-password".toCharArray()
+        val operations = mutableListOf<Int>()
+        val flow = PhoneAuthorization { request ->
+            operations.add(request.opcode)
+            when (request.opcode) {
+                17 -> {
+                    check((request.body as Value.Object).fields.keys == setOf("phone", "type", "language"))
+                    response("token" to Value.Text("synthetic-temporary-marker"))
+                }
+                18 -> checkResponse
+                115 -> response("tokenAttrs" to login)
+                else -> error("Unexpected request")
+            }
+        }
+        check(flow.login({ kind ->
+            when (kind) {
+                PhoneInput.NUMBER -> number
+                PhoneInput.CODE -> code
+                PhoneInput.PASSWORD -> { check(password); secret }
+            }
+        }) == expected)
+        check(operations == if (password) listOf(17, 18, 115) else listOf(17, 18))
+        check(number.all { it == '\u0000' } && code.all { it == '\u0000' })
+        if (password) check(secret.all { it == '\u0000' })
+    }
+    authCase(response("tokenAttrs" to login), PhoneResult.AUTHORIZED)
+    authCase(response("error" to Value.Text("INVALID_CODE"), command = 3), PhoneResult.INVALID_CODE)
+    authCase(response("error" to Value.Text("CODE_EXPIRED"), command = 3), PhoneResult.EXPIRED)
+    authCase(response("error" to Value.Text("APP_ID_REQUIRED"), command = 3), PhoneResult.ACCESS_REQUIRED)
+    authCase(response("error" to Value.Text("unmapped"), command = 3), PhoneResult.DENIED)
+    authCase(response("passwordChallenge" to LocalContract.fields("trackId" to Value.Text("synthetic-track"))),
+        PhoneResult.AUTHORIZED, password = true)
+    authCase(response("tokenAttrs" to LocalContract.fields("REGISTER" to LocalContract.fields("token" to Value.Text("synthetic")))),
+        PhoneResult.REGISTRATION_REQUIRED)
+    println("PASS phone model: login, bad code, expiry, admission, denial, password, no registration or resend")
+
+    val logs = CopyOnWriteArrayList<LogEntry>()
+    peer(directory, script = { socket ->
+        socket.reply(socket.packet())
+        socket.reply(socket.packet(), LocalContract.fields("token" to Value.Text("synthetic-temporary-marker")))
+        socket.reply(socket.packet(), LocalContract.fields("tokenAttrs" to login))
+        check(socket.inputStream.read() == -1)
+    }, client = { port ->
+        Network(MobileTls(MobileTarget.local(port, trust)), ProtocolLog { logs.add(it) }, MaxMobileContract()).use { net ->
+            net.start()
+            val flow = PhoneAuthorization { request -> net.request(request.opcode, request.body).get(2, TimeUnit.SECONDS) }
+            check(flow.login({ input -> if (input == PhoneInput.NUMBER) "+12025550101".toCharArray() else "000000".toCharArray() }) ==
+                PhoneResult.AUTHORIZED)
+        }
+    })
+    check(logs.map { it.opcode } == listOf(6, 17, 18))
+    check(logs.none { "marker" in it.toString() || "+12025550101" in it.toString() })
+    println("PASS integrated phone mode, metadata-only journal and close without synchronization")
+}

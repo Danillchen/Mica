@@ -61,6 +61,17 @@ internal fun strictString(bytes: ByteArray): String =
     catch (_: CharacterCodingException) { reject(Problem.UTF8) }
 
 object PacketCodec {
+    /** Validate the stream header before allocating or reading the stated payload. */
+    fun payloadLength(header: ByteArray): Int {
+        if (header.size < Limits.HEADER) reject(Problem.TRUNCATED)
+        if (header.size > Limits.PACKET) reject(Problem.SIZE)
+        val packed = ByteBuffer.wrap(header).getInt(6)
+        if (packed ushr 24 != 0) reject(Problem.COMPRESSION)
+        val length = packed and 0xffffff
+        if (length > Limits.PAYLOAD) reject(Problem.SIZE)
+        return length
+    }
+
     fun encode(packet: Packet): ByteArray {
         val payload = MessagePackAdapter.encode(packet.body)
         return ByteBuffer.allocate(Limits.HEADER + payload.size)
@@ -77,10 +88,8 @@ object PacketCodec {
         val command = header.get().toInt() and 255
         val sequence = header.short.toInt() and 65535
         val opcode = header.short.toInt() and 65535
-        val packed = header.int
-        if (packed ushr 24 != 0) reject(Problem.COMPRESSION)
-        val length = packed and 0xffffff
-        if (length > Limits.PAYLOAD) reject(Problem.SIZE)
+        val length = payloadLength(bytes)
+        header.position(Limits.HEADER)
         if (length > header.remaining()) reject(Problem.TRUNCATED)
         if (length < header.remaining()) reject(Problem.TRAILING)
         val body = if (length == 0) Value.Nil else MessagePackAdapter.decode(bytes, Limits.HEADER, length)

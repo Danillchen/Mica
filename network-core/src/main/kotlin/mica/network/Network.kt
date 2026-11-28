@@ -79,9 +79,15 @@ class Network internal constructor(
             if (!contract.isOpenReply(opened)) throw NetworkFailure(NetworkProblem.FORMAT)
             check(stateRef.compareAndSet(ConnectionState.CONNECTING, ConnectionState.OPEN))
         } catch (error: Exception) {
-            val issue = (error as? NetworkFailure)?.problem ?: failure ?: NetworkProblem.TRANSPORT
+            val underlying = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+            val transportError = underlying.filterIsInstance<NetworkFailure>().firstOrNull()
+            val issue = transportError?.problem ?: failure ?: when {
+                underlying.any { it is java.util.concurrent.TimeoutException ||
+                    it is ExchangeException && it.result == ExchangeResult.TIMEOUT } -> NetworkProblem.TIMEOUT
+                else -> NetworkProblem.TRANSPORT
+            }
             stop(issue)
-            throw NetworkFailure(issue)
+            throw NetworkFailure(issue, transportError?.httpStatus)
         }
     }
 

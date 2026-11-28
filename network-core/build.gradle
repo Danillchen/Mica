@@ -39,7 +39,7 @@ tasks.register('networkJar', Jar) {
 }
 tasks.named('assemble') { dependsOn 'networkJar' }
 
-['verifyNetwork': 'ChecksKt', 'verifyFirstLogin': 'FirstLoginChecksKt', 'demoNetwork': 'FixtureKt'].each { name, entry ->
+['verifyNetwork': 'ChecksKt', 'verifyFirstLogin': 'FirstLoginChecksKt', 'verifyMobile': 'MobileChecksKt', 'demoNetwork': 'FixtureKt'].each { name, entry ->
     tasks.register(name, JavaExec) {
         dependsOn 'compileIntegration'
         executable java17
@@ -49,4 +49,4 @@ tasks.named('assemble') { dependsOn 'networkJar' }
         args file('../websocket-prototype/build/test-tls')
     }
 }
-tasks.named('check') { dependsOn 'verifyNetwork', 'verifyFirstLogin' }
+tasks.named('check') { dependsOn 'verifyNetwork', 'verifyFirstLogin', 'verifyMobile' }
