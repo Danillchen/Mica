@@ -1,0 +1,93 @@
+apply plugin: 'base'
+
+def kotlinHome = providers.gradleProperty('kotlinHome').get()
+def jdk = new File(providers.gradleProperty('jdk17').get(), 'bin')
+def java17 = new File(jdk, 'java.exe')
+def gson = file(providers.gradleProperty('gsonJar').get())
+def msgpack = layout.buildDirectory.file('deps/msgpack-core-0.9.12.jar').get().asFile
+def fingerprints = [(gson): '57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b',
+    (msgpack): '261e78e32227d298f25c328aecd532a789d487d8073f97ba9b6aa6dbe41a2be3']
+fingerprints.each { path, expected ->
+    def digest = java.security.MessageDigest.getInstance('SHA-256').digest(path.bytes).encodeHex().toString()
+    if (digest != expected) throw new GradleException("Unexpected dependency: ${path.name}")
+}
+def deps = files(new File(kotlinHome, 'lib/kotlin-stdlib.jar'), gson, msgpack)
+def mainClasses = layout.buildDirectory.dir('classes/main')
+def testClasses = layout.buildDirectory.dir('classes/test')
+
+def compileKotlin = { name, source, target, extra ->
+    tasks.register(name, Exec) {
+        def sources = fileTree(source).matching { include '**/*.kt' }
+        inputs.files(sources, deps, extra)
+        outputs.dir(target)
+        executable java17
+        args '-XX:-UsePerfData', '-cp', new File(kotlinHome, 'lib/*'),
+            'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
+            '-jvm-target', '17', '-Werror', '-classpath', files(deps, extra).asPath,
+            '-d', target.get().asFile
+        if (name == 'compileChecks') args "-Xfriend-paths=${mainClasses.get().asFile}"
+        args sources.files.sort()
+    }
+}
+compileKotlin('compileCore', 'src/main/kotlin', mainClasses, [])
+compileKotlin('compileChecks', 'src/test/kotlin', testClasses, mainClasses).configure { dependsOn 'compileCore' }
+
+tasks.register('verifyCodecIsolation') {
+    dependsOn 'compileChecks'
+    doLast {
+        fileTree('src').matching { include '**/*.kt' }.each { source ->
+            if (source.text =~ /\b(?:unpackValue|skipValue)\s*\(/) {
+                throw new GradleException("Forbidden decoder call: ${source.name}")
+            }
+            if (source.name != 'MessagePackAdapter.kt' && source.text.contains('org.msgpack')) {
+                throw new GradleException("MessagePack access outside the adapter: ${source.name}")
+            }
+        }
+        def readerMethods = [
+            'getTotalReadBytes:()J', 'getNextFormat:()Lorg/msgpack/core/MessageFormat;',
+            'unpackNil:()V', 'unpackBoolean:()Z', 'unpackBigInteger:()Ljava/math/BigInteger;',
+            'unpackDouble:()D', 'unpackRawStringHeader:()I', 'unpackBinaryHeader:()I',
+            'unpackArrayHeader:()I', 'unpackMapHeader:()I', 'readPayload:([B)V'
+        ] as Set
+        [mainClasses, testClasses].each { classes ->
+            def paths = fileTree(classes).matching { include '**/*.class' }.files.sort()
+            def disassembly = new ByteArrayOutputStream()
+            project.exec {
+                executable new File(jdk, 'javap.exe')
+                args '-c', '-p'
+                args paths
+                standardOutput = disassembly
+            }
+            def inAdapter = false
+            disassembly.toString('UTF-8').eachLine { line ->
+                if (line.endsWith('{') && (line.contains(' class ') || line.contains(' interface '))) {
+                    inAdapter = line.contains(' mica.protocol.MessagePackAdapter') &&
+                        (line.contains('MessagePackAdapter ') || line.contains('MessagePackAdapter$'))
+                }
+                if (line.contains('org/msgpack/') && line =~ /\b(?:invoke\w+|getstatic|getfield|putfield|checkcast|new)\b/) {
+                    if (!inAdapter) throw new GradleException("MessagePack bytecode outside adapter: $line")
+                    def match = line =~ /Method org\/msgpack\/core\/MessageUnpacker\.([^\s]+)/
+                    if (match.find() && !readerMethods.contains(match.group(1))) {
+                        throw new GradleException("Unapproved MessageUnpacker call: $line")
+                    }
+                    if (line =~ /\b(?:unpackValue|skipValue)\b/) throw new GradleException("Forbidden bytecode: $line")
+                }
+            }
+        }
+        println 'MessagePack isolation verified in Kotlin sources and compiled JVM instructions'
+    }
+}
+tasks.register('coreJar', Jar) {
+    dependsOn 'verifyCodecIsolation'
+    archiveBaseName = 'mica-protocol-core'
+    from mainClasses
+}
+tasks.named('assemble') { dependsOn 'coreJar' }
+tasks.register('verifyCore', JavaExec) {
+    dependsOn 'verifyCodecIsolation'
+    executable java17
+    jvmArgs '-XX:-UsePerfData', '-Xmx128m'
+    classpath = files(mainClasses, testClasses, deps)
+    mainClass = 'mica.protocol.ChecksKt'
+}
+tasks.named('check') { dependsOn 'verifyCore' }
