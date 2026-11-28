@@ -15,7 +15,7 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLParameters
 
-enum class NetworkProblem { TRANSPORT, TLS, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
+enum class NetworkProblem { TRANSPORT, TLS, WEBSOCKET, APPLICATION_REJECTED, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
 class NetworkFailure(val problem: NetworkProblem) : IllegalStateException(problem.name)
 
 interface TransportListener {
@@ -35,6 +35,7 @@ private fun category(error: Throwable): NetworkProblem {
     val chain = generateSequence(error) { it.cause }.take(12).toList()
     return chain.filterIsInstance<NetworkFailure>().firstOrNull()?.problem ?: when {
         chain.any { it is SSLException } -> NetworkProblem.TLS
+        chain.any { it is java.net.http.WebSocketHandshakeException } -> NetworkProblem.WEBSOCKET
         chain.any { it is TimeoutException || it is HttpTimeoutException } -> NetworkProblem.TIMEOUT
         else -> NetworkProblem.TRANSPORT
     }
@@ -77,6 +78,7 @@ internal class JdkWss(private val target: WssTarget, private val timeout: Long =
             check(!stopped.get() && notify == null)
             notify = listener
             http.newWebSocketBuilder().connectTimeout(Duration.ofMillis(timeout))
+                .apply { target.userAgent?.let { header("User-Agent", it) } }
                 .buildAsync(target.uri, Incoming(listener)).also { connecting = it }
         }
         try {

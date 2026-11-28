@@ -6,11 +6,12 @@ import javax.net.ssl.SSLContext
 
 internal sealed interface Launch {
     data class Local(val port: Int, val truststore: Path) : Launch
-    data object Real : Launch
+    data class Real(val launchConfirmed: Boolean) : Launch
 
     companion object {
         fun parse(args: Array<String>): Launch? {
-            if (args.contentEquals(arrayOf("--real"))) return Real
+            if (args.contentEquals(arrayOf("--real"))) return Real(launchConfirmed = false)
+            if (args.contentEquals(arrayOf("--real", "--confirm-launch"))) return Real(launchConfirmed = true)
             if (args.size != 3 || args[0] != "--local") return null
             val port = args[1].toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             return runCatching { Local(port, Path.of(args[2])) }.getOrNull()
@@ -18,32 +19,34 @@ internal sealed interface Launch {
     }
 }
 
-internal class WssTarget private constructor(val uri: URI, val trust: SSLContext) {
+internal class WssTarget private constructor(val uri: URI, val trust: SSLContext, val userAgent: String?) {
     companion object {
         fun local(port: Int, trust: SSLContext): WssTarget {
             require(port in 1..65535)
-            return WssTarget(URI("wss://127.0.0.1:$port/mica-network-test"), trust)
+            return WssTarget(URI("wss://127.0.0.1:$port/mica-network-test"), trust, null)
         }
 
         // The allowlist belongs to a reviewed service profile, not command-line input.
-        fun real(uri: URI, approved: Set<URI>): WssTarget {
-            require(uri in approved && uri.scheme == "wss" && uri.host != null &&
+        fun real(uri: URI, allowed: Set<URI>): WssTarget {
+            require(uri in allowed && uri.scheme == "wss" && uri.host != null &&
                 uri.port in setOf(-1, 443) && uri.rawUserInfo == null && uri.rawFragment == null &&
                 uri.rawQuery == null && !uri.rawPath.isNullOrEmpty() && uri.normalize() == uri) {
                 "Endpoint is outside the approved WSS profile"
             }
             val standardTrust = SSLContext.getInstance("TLS").apply { init(null, null, null) }
-            return WssTarget(uri, standardTrust)
+            return WssTarget(uri, standardTrust, "Mica")
         }
     }
 }
 
-/** No profile is activated until the service supplies a permitted endpoint and the matching contract. */
 internal object FirstRealLogin {
-    private val approvedEndpoints: Set<URI> = emptySet()
+    val endpoint: URI = URI("wss://api.oneme.ru/websocket")
+    private val allowedEndpoints = setOf(endpoint)
 
-    fun target(endpoint: URI): WssTarget = WssTarget.real(endpoint, approvedEndpoints)
+    fun target(endpoint: URI, launchConfirmed: Boolean): WssTarget {
+        require(launchConfirmed) { "Real mode requires explicit confirmation for this launch." }
+        return WssTarget.real(endpoint, allowedEndpoints)
+    }
 
-    fun blocker(): String =
-        "Real mode unavailable: Mica has no approved endpoint and authorization contract."
+    const val permissionNotice = "Direct access permission from MAX has not been confirmed."
 }

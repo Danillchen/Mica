@@ -1,6 +1,6 @@
 package mica.network
 
-import mica.protocol.Value
+import mica.protocol.Packet
 import java.util.concurrent.*
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -21,6 +21,7 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
     private val changed = lock.newCondition()
     private var attempt: Attempt? = null
     private var token: String? = null
+    private val contract = network.authorization
     @Volatile var state = AuthState.IDLE
         private set
 
@@ -45,17 +46,16 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
             Attempt(System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(overallTimeoutMs)).also { attempt = it }
         }
         return try {
-            val issued = request(run, LocalContract.QR_BEGIN, Value.Nil, run.deadline)
-            val id = issued.text("attempt")
-            val qr = issued.text("display")
-            val ttl = issued.millis("ttlMs")
-            val interval = issued.millis("pollMs")
-            val deadline = minOf(run.deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ttl))
+            val ticket = contract.ticket(request(run, contract.begin(), run.deadline))
+            val deadline = minOf(run.deadline, System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(ticket.ttlMs))
             run.deadline = deadline
             checkActive(run)
-            display(QrPresentation(qr))
-            val identity = LocalContract.fields("attempt" to Value.Text(id))
-            poll(run, interval, deadline, identity)
+            display(QrPresentation(ticket.display))
+            poll(run, deadline, ticket)
+        } catch (_: AuthorizationDenied) {
+            finish(run, AuthState.DENIED)
+        } catch (_: AdditionalFactor) {
+            finish(run, AuthState.PASSWORD_REQUIRED)
         } catch (_: TimeoutException) {
             finish(run, AuthState.EXPIRED)
         } catch (_: InterruptedException) {
@@ -66,26 +66,21 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
         }
     }
 
-    private fun poll(run: Attempt, interval: Long, deadline: Long, identity: Value): AuthState {
+    private fun poll(run: Attempt, deadline: Long, ticket: QrTicket): AuthState {
         while (true) {
-            waitPoll(run, interval, deadline)
-            val response = request(run, LocalContract.QR_POLL, identity, deadline)
-            when (response.text("status")) {
-                "waiting" -> Unit
-                "confirmed" -> {
-                    val complete = request(run, LocalContract.QR_COMPLETE, identity, deadline)
-                    return when (complete.text("status")) {
-                        "authorized" -> finish(run, AuthState.AUTHORIZED, complete.text("token"))
-                        "passwordRequired" -> finish(run, AuthState.PASSWORD_REQUIRED)
-                        "expired" -> finish(run, AuthState.EXPIRED)
-                        "denied" -> finish(run, AuthState.DENIED)
+            waitPoll(run, ticket.pollMs.coerceAtMost(60_001), deadline)
+            when (val status = contract.result(request(run, contract.poll(ticket), deadline), completion = false)) {
+                QrResult.Waiting -> Unit
+                QrResult.Confirmed -> {
+                    val complete = contract.result(request(run, contract.complete(ticket), deadline), completion = true)
+                    return when (complete) {
+                        is QrResult.Authorized -> finish(run, AuthState.AUTHORIZED, complete.token)
+                        is QrResult.Terminal -> finish(run, complete.state)
                         else -> finish(run, AuthState.FAILED)
                     }
                 }
-                "expired" -> return finish(run, AuthState.EXPIRED)
-                "denied" -> return finish(run, AuthState.DENIED)
-                "passwordRequired" -> return finish(run, AuthState.PASSWORD_REQUIRED)
-                else -> return finish(run, AuthState.FAILED)
+                is QrResult.Authorized -> return finish(run, AuthState.AUTHORIZED, status.token)
+                is QrResult.Terminal -> return finish(run, status.state)
             }
         }
     }
@@ -105,16 +100,16 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
         }
     }
 
-    private fun request(run: Attempt, op: Int, body: Value, deadline: Long): Value.Object {
+    private fun request(run: Attempt, request: AuthRequest, deadline: Long): Packet {
         val time = remainingMillis(deadline)
         val future = lock.withLock {
             checkActive(run)
-            network.request(op, body, minOf(1500, time)).also { run.pending = it }
+            network.request(request.opcode, request.body, minOf(10_000, time)).also { run.pending = it }
         }
         val response = future.get(time, TimeUnit.MILLISECONDS)
         remainingMillis(deadline)
         checkActive(run)
-        return response.body as? Value.Object ?: error("Invalid synthetic authorization response")
+        return response
     }
 
     private fun remainingMillis(deadline: Long): Long {
@@ -162,7 +157,7 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
         }
         try {
             if (authenticated && network.state == ConnectionState.OPEN) {
-                network.request(LocalContract.END).get(2, TimeUnit.SECONDS)
+                contract.logout()?.let { network.request(it.opcode, it.body).get(2, TimeUnit.SECONDS) }
             }
         } finally { network.close() }
     }
@@ -176,11 +171,4 @@ class QrSession(private val network: Network, private val overallTimeoutMs: Long
         network.close()
     }
 
-    private fun Value.Object.text(name: String): String =
-        (fields[name] as? Value.Text)?.value?.takeIf { it.isNotEmpty() }
-            ?: error("Invalid synthetic authorization field")
-
-    private fun Value.Object.millis(name: String): Long =
-        (fields[name] as? Value.Integer)?.value?.longValueExact()?.takeIf { it in 1..60_000 }
-            ?: error("Invalid synthetic authorization interval")
 }

@@ -7,7 +7,18 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class ConnectionState { NEW, CONNECTING, OPEN, FAILED, CLOSED }
 
-internal object LocalContract {
+internal interface SessionContract {
+    val version: Int
+    val requestCommand: Int
+    val firstSequence: Int get() = 0
+    val openOpcode: Int
+    fun openingBody(): Value
+    fun isOpenReply(packet: Packet): Boolean
+    fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult
+    val authorization: AuthorizationContract
+}
+
+internal object LocalContract : SessionContract {
     const val VERSION = 10
     const val REQUEST = 0
     const val REPLY = 1
@@ -17,18 +28,43 @@ internal object LocalContract {
     const val QR_POLL = 902
     const val QR_COMPLETE = 903
     const val END = 908
+    override val version get() = VERSION
+    override val requestCommand get() = REQUEST
+    override val openOpcode get() = OPEN
+    override val authorization get() = LocalAuthorization
+
+    override fun openingBody(): Value = Value.Nil
+
+    override fun isOpenReply(packet: Packet): Boolean =
+        (packet.body as? Value.Object)?.fields?.get("status") == Value.Text("ready")
+
+    override fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult = when (packet.command) {
+        REPLY -> exchange.reply(packet)
+        EVENT -> exchange.event(packet)
+        else -> throw NetworkFailure(NetworkProblem.FORMAT)
+    }
+
     fun fields(vararg items: Pair<String, Value>) = Value.Object(mapOf(*items))
 }
 
-class Network(private val wire: WireTransport, log: ProtocolLog = ProtocolLog {}) : AutoCloseable {
-    private val exchange = Exchange(log)
+class Network internal constructor(
+    private val wire: WireTransport,
+    log: ProtocolLog,
+    private val contract: SessionContract
+) : AutoCloseable {
+    constructor(wire: LoopbackWss, log: ProtocolLog = ProtocolLog {}) : this(wire, log, LocalContract)
+    private val exchange = Exchange(log, contract.firstSequence)
     private val stateRef = AtomicReference(ConnectionState.NEW)
     private val terminated = CompletableFuture<Unit>()
     val state: ConnectionState get() = stateRef.get()
+    @Volatile var transportEstablished = false
+        private set
     @Volatile var failure: NetworkProblem? = null
         private set
 
     fun onTermination(action: () -> Unit) { terminated.thenRun(action) }
+
+    internal val authorization get() = contract.authorization
 
     fun start() {
         check(stateRef.compareAndSet(ConnectionState.NEW, ConnectionState.CONNECTING))
@@ -38,9 +74,9 @@ class Network(private val wire: WireTransport, log: ProtocolLog = ProtocolLog {}
                 override fun text(value: String) = receive { PacketCodec.decodeText(value) }
                 override fun failed(problem: NetworkProblem) { stop(problem) }
             })
-            val opened = transmit(LocalContract.OPEN, Value.Nil, 1500).get(2, TimeUnit.SECONDS)
-            val ready = (opened.body as? Value.Object)?.fields?.get("status")
-            if (ready != Value.Text("ready")) throw NetworkFailure(NetworkProblem.FORMAT)
+            transportEstablished = true
+            val opened = transmit(contract.openOpcode, contract.openingBody(), 10_000).get(11, TimeUnit.SECONDS)
+            if (!contract.isOpenReply(opened)) throw NetworkFailure(NetworkProblem.FORMAT)
             check(stateRef.compareAndSet(ConnectionState.CONNECTING, ConnectionState.OPEN))
         } catch (error: Exception) {
             val issue = (error as? NetworkFailure)?.problem ?: failure ?: NetworkProblem.TRANSPORT
@@ -58,7 +94,7 @@ class Network(private val wire: WireTransport, log: ProtocolLog = ProtocolLog {}
     fun ping(): CompletableFuture<Unit> = wire.ping()
 
     private fun transmit(opcode: Int, body: Value, timeoutMs: Long): CompletableFuture<Packet> {
-        val ticket = exchange.begin(LocalContract.VERSION, LocalContract.REQUEST, opcode, body, timeoutMs)
+        val ticket = exchange.begin(contract.version, contract.requestCommand, opcode, body, timeoutMs)
         val sending = try {
             wire.send(PacketCodec.encode(ticket.packet))
         } catch (error: Exception) {
@@ -86,12 +122,8 @@ class Network(private val wire: WireTransport, log: ProtocolLog = ProtocolLog {}
         if (state in setOf(ConnectionState.CLOSED, ConnectionState.FAILED)) return
         try {
             val packet = decode()
-            if (packet.version != LocalContract.VERSION) throw NetworkFailure(NetworkProblem.FORMAT)
-            val result = when (packet.command) {
-                LocalContract.REPLY -> exchange.reply(packet)
-                LocalContract.EVENT -> exchange.event(packet)
-                else -> throw NetworkFailure(NetworkProblem.FORMAT)
-            }
+            if (packet.version != contract.version) throw NetworkFailure(NetworkProblem.FORMAT)
+            val result = contract.dispatch(packet, exchange)
             if (result == ExchangeResult.CAPACITY) throw NetworkFailure(NetworkProblem.CAPACITY)
             if (result == ExchangeResult.WRONG_OPCODE) throw NetworkFailure(NetworkProblem.FORMAT)
         } catch (error: PacketException) {

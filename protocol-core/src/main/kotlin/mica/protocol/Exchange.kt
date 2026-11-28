@@ -19,7 +19,7 @@ class Exchange internal constructor(
     firstSequence: Int,
     private val log: ProtocolLog
 ) : AutoCloseable {
-    constructor(log: ProtocolLog = ProtocolLog {}) : this(0, log)
+    constructor(log: ProtocolLog = ProtocolLog {}, firstSequence: Int = 0) : this(firstSequence, log)
 
     private class Pending(val packet: Packet, val future: CompletableFuture<Packet>) {
         var deadline: ScheduledFuture<*>? = null
