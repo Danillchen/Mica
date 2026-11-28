@@ -1,0 +1,37 @@
+def kotlinHome = providers.gradleProperty('kotlinHome').get()
+def java17 = new File(providers.gradleProperty('jdk17').get(), 'bin/java.exe')
+def gson = file(providers.gradleProperty('gsonJar').get())
+def digest = java.security.MessageDigest.getInstance('SHA-256').digest(gson.bytes).encodeHex().toString()
+if (digest != '57928d6e5a6edeb2abd3770a8f95ba44dce45f3b23b7a9dc2b309c581552a78b') {
+    throw new GradleException('Unexpected Gson artifact')
+}
+def deps = files(new File(kotlinHome, 'lib/kotlin-stdlib.jar'), gson)
+def mainClasses = layout.buildDirectory.dir('classes/main')
+def testClasses = layout.buildDirectory.dir('classes/test')
+
+def compileKotlin = { name, source, target, extra ->
+    tasks.register(name, Exec) {
+        def sources = fileTree(source).matching { include '**/*.kt' }
+        inputs.files(sources, deps, extra)
+        outputs.dir(target)
+        executable java17
+        args '-XX:-UsePerfData', '-cp', new File(kotlinHome, 'lib/*'),
+            'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect',
+            '-jvm-target', '17', '-Werror', '-classpath', files(deps, extra).asPath,
+            '-d', target.get().asFile
+        args sources.files.sort()
+    }
+}
+compileKotlin('compilePrototype', 'src/main/kotlin', mainClasses, [])
+compileKotlin('compileChecks', 'src/test/kotlin', testClasses, mainClasses).configure {
+    dependsOn 'compilePrototype'
+}
+tasks.register('assemble') { dependsOn 'compilePrototype' }
+tasks.register('verifyPrototype', JavaExec) {
+    dependsOn 'compileChecks'
+    executable java17
+    jvmArgs '-XX:-UsePerfData'
+    classpath = files(mainClasses, testClasses, deps)
+    mainClass = 'mica.ws.ChecksKt'
+    args layout.buildDirectory.dir('test-tls').get().asFile
+}
