@@ -17,21 +17,35 @@ fun loopbackTrust(path: Path): SSLContext {
 }
 
 fun main(args: Array<String>) {
-    if (args.size != 2 || args[0].toIntOrNull() !in 1..65535) {
-        println("Usage: mica.network.MainKt <loopback-port> <test-truststore.p12>")
-        kotlin.system.exitProcess(2)
+    val launch = when (val mode = Launch.parse(args)) {
+        null -> {
+            println("Usage: mica.network.MainKt --local <loopback-port> <test-truststore.p12> | --real")
+            kotlin.system.exitProcess(2)
+        }
+        Launch.Real -> {
+            println(FirstRealLogin.blocker())
+            kotlin.system.exitProcess(3)
+        }
+        is Launch.Local -> mode
     }
     val result = runCatching {
-        val wire = LoopbackWss(loopbackTrust(Path.of(args[1])), args[0].toInt())
+        val wire = LoopbackWss(loopbackTrust(launch.truststore), launch.port)
         val network = Network(wire, ProtocolLog { println(it) })
         QrSession(network).use { session ->
-            network.start()
-            network.ping().get(2, TimeUnit.SECONDS)
-            val state = session.login { println("Local QR display placeholder (synthetic data)") }
-            println("Authorization result: $state")
-            check(state == AuthState.AUTHORIZED)
-            session.logout()
-            check(!session.hasSession())
+            val runtime = Runtime.getRuntime()
+            val cancel = Thread({ session.close() }, "mica-console-cancel")
+            runtime.addShutdownHook(cancel)
+            try {
+                network.start()
+                network.ping().get(2, TimeUnit.SECONDS)
+                val state = QrWindow().use { qr -> session.login { qr.show(it, session::cancel) } }
+                println("Authorization result: $state")
+                if (state == AuthState.AUTHORIZED) session.logout()
+                else check(state == AuthState.CANCELLED)
+                check(!session.hasSession())
+            } finally {
+                runCatching { runtime.removeShutdownHook(cancel) }
+            }
         }
     }
     if (result.isFailure) {

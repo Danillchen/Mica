@@ -4,7 +4,6 @@ import mica.protocol.Limits
 import mica.protocol.Problem
 import java.io.ByteArrayOutputStream
 import java.net.ProxySelector
-import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpTimeoutException
 import java.net.http.WebSocket
@@ -14,6 +13,7 @@ import java.util.concurrent.*
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLParameters
 
 enum class NetworkProblem { TRANSPORT, TLS, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
 class NetworkFailure(val problem: NetworkProblem) : IllegalStateException(problem.name)
@@ -46,9 +46,11 @@ internal fun category(problem: Problem) = when (problem) {
     else -> NetworkProblem.FORMAT
 }
 
-/** JVM adapter. The endpoint is constructed here, from a port and a numeric loopback address. */
-class LoopbackWss(trust: SSLContext, port: Int, private val timeout: Long = 1500) : WireTransport {
-    private val uri = URI("wss://127.0.0.1:${port.also { require(it in 1..65535) }}/mica-network-test")
+class LoopbackWss(trust: SSLContext, port: Int, timeout: Long = 1500) :
+    WireTransport by JdkWss(WssTarget.local(port, trust), timeout)
+
+/** JVM adapter. Transport configuration has no protocol or authorization fields. */
+internal class JdkWss(private val target: WssTarget, private val timeout: Long = 1500) : WireTransport {
     private val httpWorkers = Executors.newFixedThreadPool(2) { Thread(it, "mica-net-http") }
     private val writer = ThreadPoolExecutor(
         1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue(Limits.PENDING),
@@ -57,7 +59,8 @@ class LoopbackWss(trust: SSLContext, port: Int, private val timeout: Long = 1500
     private val clock = ScheduledThreadPoolExecutor(1) { Thread(it, "mica-net-clock") }.apply {
         removeOnCancelPolicy = true
     }
-    private val http = HttpClient.newBuilder().executor(httpWorkers).sslContext(trust)
+    private val http = HttpClient.newBuilder().executor(httpWorkers).sslContext(target.trust)
+        .sslParameters(SSLParameters().apply { endpointIdentificationAlgorithm = "HTTPS" })
         .proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
         .connectTimeout(Duration.ofMillis(timeout)).build()
     private val stopped = AtomicBoolean()
@@ -74,7 +77,7 @@ class LoopbackWss(trust: SSLContext, port: Int, private val timeout: Long = 1500
             check(!stopped.get() && notify == null)
             notify = listener
             http.newWebSocketBuilder().connectTimeout(Duration.ofMillis(timeout))
-                .buildAsync(uri, Incoming(listener)).also { connecting = it }
+                .buildAsync(target.uri, Incoming(listener)).also { connecting = it }
         }
         try {
             open.get(timeout, TimeUnit.MILLISECONDS)

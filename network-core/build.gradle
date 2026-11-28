@@ -5,7 +5,12 @@ def java17 = new File(providers.gradleProperty('jdk17').get(), 'bin/java.exe')
 def protocol = project(':protocol-core')
 evaluationDependsOn(':protocol-core')
 def coreJar = protocol.tasks.named('coreJar')
-def deps = files(new File(kotlinHome, 'lib/kotlin-stdlib.jar'), coreJar)
+def zxing = layout.buildDirectory.file('deps/zxing-core-3.5.4.jar').get().asFile
+def zxingHash = java.security.MessageDigest.getInstance('SHA-256').digest(zxing.bytes).encodeHex().toString()
+if (zxingHash != '71de5d89341b5fcf5dd89da7f44e84d825d0e084cdf3ec77c9abe26b0f0ceb13') {
+    throw new GradleException('Unexpected ZXing Core artifact')
+}
+def deps = files(new File(kotlinHome, 'lib/kotlin-stdlib.jar'), coreJar, zxing)
 def runtimeDeps = files(deps, providers.gradleProperty('gsonJar').get(),
     protocol.layout.buildDirectory.file('deps/msgpack-core-0.9.12.jar'))
 def mainClasses = layout.buildDirectory.dir('classes/main')
@@ -34,7 +39,7 @@ tasks.register('networkJar', Jar) {
 }
 tasks.named('assemble') { dependsOn 'networkJar' }
 
-['verifyNetwork': 'ChecksKt', 'demoNetwork': 'FixtureKt'].each { name, entry ->
+['verifyNetwork': 'ChecksKt', 'verifyFirstLogin': 'FirstLoginChecksKt', 'demoNetwork': 'FixtureKt'].each { name, entry ->
     tasks.register(name, JavaExec) {
         dependsOn 'compileIntegration'
         executable java17
@@ -44,4 +49,4 @@ tasks.named('assemble') { dependsOn 'networkJar' }
         args file('../websocket-prototype/build/test-tls')
     }
 }
-tasks.named('check') { dependsOn 'verifyNetwork' }
+tasks.named('check') { dependsOn 'verifyNetwork', 'verifyFirstLogin' }

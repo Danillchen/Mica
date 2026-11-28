@@ -185,7 +185,7 @@ fun main(args: Array<String>) {
     Fixture(directory).use { server ->
         val javaBin = Path.of(System.getProperty("java.home"), "bin", "java.exe")
         val child = ProcessBuilder(javaBin.toString(), "-cp", System.getProperty("java.class.path"),
-            "mica.network.MainKt", server.port.toString(), directory.resolve("trust.p12").toString())
+            "mica.network.MainKt", "--local", server.port.toString(), directory.resolve("trust.p12").toString())
             .inheritIO().start()
         try {
             check(child.waitFor(12, java.util.concurrent.TimeUnit.SECONDS) && child.exitValue() == 0)
