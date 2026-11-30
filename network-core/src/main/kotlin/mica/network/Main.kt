@@ -107,14 +107,33 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         println("TCP and TLS established; application session opened.")
         stage = "phone authorization"
         var authorizationStep = "code request"
+        val localPhone = System.getenv("MICA_LOCAL_PHONE")?.takeIf { it.matches(Regex("\\+[1-9][0-9]{6,14}")) }
         val flow = PhoneAuthorization { request ->
             stage = "phone authorization: $authorizationStep"
-            network.request(request.opcode, request.body, 10_000).get(11, TimeUnit.SECONDS)
+            val reply = network.request(request.opcode, request.body, 10_000).get(11, TimeUnit.SECONDS)
+            val fields = (reply.body as? mica.protocol.Value.Object)?.fields
+            if (reply.command != 1 || fields == null || fields.containsKey("error")) {
+                val input = (request.body as? mica.protocol.Value.Object)?.fields.orEmpty()
+                val secrets = listOfNotNull(localPhone) + listOf("phone", "token", "verifyCode", "password", "trackId")
+                    .mapNotNull { (input[it] as? mica.protocol.Value.Text)?.value }
+                writeTerminalDetails(phoneReplyDetails(reply, secrets))
+            }
+            reply
         }
         val result = flow.login({ input ->
             val prompt = when (input) {
-                PhoneInput.NUMBER -> "Phone in international format (hidden): "
-                PhoneInput.CODE -> { authorizationStep = "code verification"; "Confirmation code (hidden): " }
+                PhoneInput.NUMBER -> {
+                    if (localPhone != null) {
+                        println("Confirm phone number in this console.")
+                        return@login if (console.readLine("Send request for %s? Type YES: ", localPhone) == "YES")
+                            localPhone.toCharArray() else null
+                    }
+                    "Phone in international format (hidden): "
+                }
+                PhoneInput.CODE -> {
+                    authorizationStep = "code verification"
+                    return@login console.readLine("Confirmation code: ")?.toCharArray()
+                }
                 PhoneInput.PASSWORD -> { authorizationStep = "additional password"; "Additional password (hidden): " }
             }
             console.readPassword("%s", prompt)

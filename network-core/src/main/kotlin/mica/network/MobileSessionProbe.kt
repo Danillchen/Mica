@@ -20,15 +20,7 @@ fun main(args: Array<String>) {
             println("APPLICATION." + error.problem.name)
             error.sessionReply?.let {
                 println("Session reply: " + it.summary())
-                if (terminal != null) {
-                    System.out.flush()
-                    val utf8 = java.io.PrintWriter(java.io.OutputStreamWriter(System.out, Charsets.UTF_8), true)
-                    (listOf(it.terminalSummary()) + it.additionalFields).forEach { line ->
-                        line.chunked(60).forEach { chunk -> utf8.println("DETAIL $chunk") }
-                        utf8.println("DETAIL-END")
-                    }
-                }
-                System.out.flush()
+                if (terminal != null) writeTerminalDetails(listOf(it.terminalSummary()) + it.additionalFields)
             }
         } finally {
             if (mobile != null) println("TCP=" + mobile.tcpEstablished + " TLS=" + mobile.tlsEstablished + " " + mobile.diagnostic)
