@@ -84,7 +84,10 @@ fun main(args: Array<String>) {
         check(request.fields["userAgent"] == LocalContract.fields(
             "deviceName" to Value.Text("Mica"), "appVersion" to Value.Text("0.2.16"),
             "buildNumber" to Value.Integer(216.toBigInteger()), "locale" to Value.Text("ru"),
-            "timezone" to Value.Text("UTC"), "screen" to Value.Text("1920x1080")
+            "timezone" to Value.Text("UTC"), "screen" to Value.Text("1920x1080"),
+            "deviceLocale" to Value.Text("ru"),
+            "osVersion" to Value.Text(System.getProperty("os.name") + " " + System.getProperty("os.version")),
+            "arch" to Value.Text(System.getProperty("os.arch"))
         ))
         check(MaxWebContract(edited).openingBody().fields["deviceId"] == request.fields["deviceId"])
         val packet = Packet(10, 0, 1, 6, request)
