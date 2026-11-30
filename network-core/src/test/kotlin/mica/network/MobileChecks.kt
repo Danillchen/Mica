@@ -113,7 +113,11 @@ fun main(args: Array<String>) {
         "SERVER_ERROR FAIL_LOGIN_TOKEN body=MAP error=ABSENT messagePresent=true")
     val unknown = rejected(3, LocalContract.fields("error" to Value.Text("profile.fields.missing"),
         "message" to Value.Text("private payload 123456"))).sessionReply!!
-    check("profile.fields.missing" in unknown.terminalSummary())
+    check("cmd=3 opcode=6 code=profile.fields.missing message=redacted additionalFields=0" in unknown.terminalSummary())
+    val safeMessage = rejected(3, LocalContract.fields("message" to Value.Text("Invalid payload"),
+        "private-extra" to Value.Text("secret-marker"))).sessionReply!!
+    check("message=invalid payload additionalFields=1" in safeMessage.terminalSummary())
+    check("private-extra" !in safeMessage.terminalSummary() && "secret-marker" !in safeMessage.terminalSummary())
     check("profile.fields.missing" !in unknown.summary() && "123456" !in unknown.terminalSummary())
     check(rejected(3, LocalContract.fields("error" to Value.Text("https://example.com/secret")))
         .sessionReply?.terminalCode == null)

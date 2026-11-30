@@ -108,7 +108,20 @@ internal class MaxWebContract(private val profile: DeviceProfile = DeviceProfile
         val shape = "body=$bodyShape error=$errorShape messagePresent=${fields?.containsKey("message") == true}"
         val candidate = ((error as? Value.Text) ?: ((error as? Value.Object)?.fields?.get("code") as? Value.Text))?.value
         val terminalCode = candidate?.takeIf { it.length <= 48 && SESSION_CODE_PATTERN.matches(it) }
-        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code, shape, terminalCode))
+        val message = fields?.get("message")
+        val description = when {
+            message == null -> "absent"
+            message !is Value.Text -> "non-text"
+            message.value.isBlank() -> "empty"
+            message.value.equals("invalid payload", ignoreCase = true) -> "invalid payload"
+            message.value.equals("unsupported version", ignoreCase = true) -> "unsupported version"
+            message.value.equals("access denied", ignoreCase = true) -> "access denied"
+            else -> "redacted"
+        }
+        val extras = fields?.keys?.count { it != "message" && it != "error" } ?: 0
+        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(
+            kind, code, shape, terminalCode, packet.command, packet.opcode, description, extras
+        ))
     }
 
     override fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult = when (packet.command) {

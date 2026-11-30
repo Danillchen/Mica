@@ -18,7 +18,16 @@ import javax.net.ssl.SSLParameters
 enum class NetworkProblem { DNS, TCP, TRANSPORT, TLS, WEBSOCKET, APPLICATION_REJECTED, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
 enum class SessionReplyKind { NOT_FOUND, SERVER_ERROR, ERROR_IN_SUCCESS, AMBIGUOUS_ERROR_FIELD }
 enum class SessionErrorCode { FAIL_LOGIN_TOKEN, APP_ID_REQUIRED }
-data class SessionReplyDetail(val kind: SessionReplyKind, val code: SessionErrorCode?, val shape: String, internal val terminalCode: String? = null) {
+data class SessionReplyDetail(
+    val kind: SessionReplyKind,
+    val code: SessionErrorCode?,
+    val shape: String,
+    internal val terminalCode: String?,
+    internal val command: Int,
+    internal val opcode: Int,
+    internal val messageDescription: String,
+    internal val additionalFields: Int
+) {
     internal fun terminalSummary(): String {
         val description = when (kind) {
             SessionReplyKind.NOT_FOUND -> "Server returned not found for sessionInit."
@@ -26,7 +35,8 @@ data class SessionReplyDetail(val kind: SessionReplyKind, val code: SessionError
             SessionReplyKind.ERROR_IN_SUCCESS -> "Success response carried an error field."
             SessionReplyKind.AMBIGUOUS_ERROR_FIELD -> "Success response carried an empty or ambiguous error field."
         }
-        return "$description code=${terminalCode ?: code?.name ?: "unavailable"}"
+        return "cmd=$command opcode=$opcode code=${terminalCode ?: code?.name ?: "unavailable"} " +
+            "message=$messageDescription additionalFields=$additionalFields result=${kind.name}. $description"
     }
 
     fun summary(): String = listOfNotNull(kind.name, code?.name, shape).joinToString(" ")
