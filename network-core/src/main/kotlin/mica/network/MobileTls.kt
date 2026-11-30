@@ -11,6 +11,11 @@ import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.*
+import java.security.KeyStore
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 
@@ -18,7 +23,19 @@ internal class MobileTarget private constructor(val host: String, val port: Int,
     companion object {
         fun real(confirmed: Boolean): MobileTarget {
             require(confirmed)
-            return MobileTarget("api2.oneme.ru", 443, SSLContext.getInstance("TLS").apply { init(null, null, null) })
+            val factory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            factory.init(null as KeyStore?)
+            val anchors = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
+            factory.trustManagers.filterIsInstance<X509TrustManager>().single().acceptedIssuers
+                .forEachIndexed { index, cert -> anchors.setCertificateEntry("default-$index", cert) }
+            val root = checkNotNull(MobileTarget::class.java.getResourceAsStream("/mica/trust/russian-root.der")).use {
+                CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+            }
+            root.checkValidity()
+            anchors.setCertificateEntry("mica-api2", root)
+            factory.init(anchors)
+            val context = SSLContext.getInstance("TLS").apply { init(null, factory.trustManagers, null) }
+            return MobileTarget("api2.oneme.ru", 443, context)
         }
 
         fun local(port: Int, trust: SSLContext, name: String = "127.0.0.1"): MobileTarget {
@@ -178,3 +195,4 @@ internal class MobileTls(
 
     private fun failed(problem: NetworkProblem) = CompletableFuture.failedFuture<Unit>(NetworkFailure(problem))
 }
+

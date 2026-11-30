@@ -21,7 +21,7 @@ private fun serverContext(directory: Path, certificate: String): SSLContext {
     return SSLContext.getInstance("TLS").apply { init(manager.keyManagers, null, null) }
 }
 
-private fun peer(
+internal fun peer(
     directory: Path,
     certificate: String = "server",
     script: (SSLSocket) -> Unit,
@@ -201,3 +201,4 @@ fun main(args: Array<String>) {
     check(logs.none { "marker" in it.toString() || "+12025550101" in it.toString() })
     println("PASS integrated phone mode, metadata-only journal and close without synchronization")
 }
+

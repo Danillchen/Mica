@@ -24,7 +24,7 @@ fun main(args: Array<String>) {
             kotlin.system.exitProcess(2)
         }
         is Launch.Real -> mode
-        is Launch.Mobile -> runMobile(mode.launchConfirmed)
+        is Launch.Mobile -> runMobile(mode.launchConfirmed, mode.kolibri)
         is Launch.Local -> mode
     }
     if (launch is Launch.Real && !launch.launchConfirmed) {
@@ -83,7 +83,7 @@ fun main(args: Array<String>) {
     println(if (launch is Launch.Local) "Local integrated client completed" else "Trial finished; connection closed.")
 }
 
-private fun runMobile(confirmed: Boolean): Nothing {
+private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     if (!confirmed) {
         println("No connection attempted. Use --mobile --confirm-launch only when ready for one trial.")
         kotlin.system.exitProcess(3)
@@ -94,8 +94,9 @@ private fun runMobile(confirmed: Boolean): Nothing {
         kotlin.system.exitProcess(3)
     }
     println(FirstRealLogin.permissionNotice)
-    val wire = MobileTls(MobileTarget.real(confirmed))
-    val network = Network(wire, ProtocolLog { println(it) }, MaxMobileContract())
+    val wire = if (kolibri) null else MobileTls(MobileTarget.real(confirmed))
+    val network = if (wire == null) KolibriTransport.network(confirmed)
+        else Network(wire, ProtocolLog { println(it) }, MaxMobileContract())
     val hook = Thread({ network.close() }, "mica-mobile-cancel")
     val runtime = Runtime.getRuntime()
     runtime.addShutdownHook(hook)
@@ -127,7 +128,7 @@ private fun runMobile(confirmed: Boolean): Nothing {
                     it is mica.protocol.ExchangeException && it.result == mica.protocol.ExchangeResult.TIMEOUT }) {
                 NetworkProblem.TIMEOUT
             } else NetworkProblem.TRANSPORT
-        println("Transport status: TCP=${wire.tcpEstablished}; TLS=${wire.tlsEstablished}")
+        if (wire != null) println("Transport status: TCP=${wire.tcpEstablished}; TLS=${wire.tlsEstablished}")
         println("Stopped at $stage: $failure")
         1
     } finally {
@@ -137,3 +138,4 @@ private fun runMobile(confirmed: Boolean): Nothing {
     println("Local connection closed.")
     kotlin.system.exitProcess(status)
 }
+

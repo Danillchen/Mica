@@ -36,6 +36,7 @@ tasks.register('networkJar', Jar) {
     dependsOn 'compileNetwork'
     archiveBaseName = 'mica-network-core'
     from mainClasses
+    from("../trust/russian-root.der") { into "mica/trust" }
 }
 tasks.named('assemble') { dependsOn 'networkJar' }
 
@@ -50,3 +51,4 @@ tasks.named('assemble') { dependsOn 'networkJar' }
     }
 }
 tasks.named('check') { dependsOn 'verifyNetwork', 'verifyFirstLogin', 'verifyMobile' }
+
