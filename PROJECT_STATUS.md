@@ -204,3 +204,21 @@ MaxClientCompatibility отделяет версию бинарного кадр
 MaxVersionProvider прочитал официальный DEB stable/main индекс и обновил локальный кэш. Последний обнаруженный релиз MAX Desktop — 26.42.0. Номер сборки независимо не установлен. Метаданные подтверждают релиз официального пакета. Версия, принимаемая при телефонной авторизации независимого Mica, остаётся неподтверждённой.
 
 После отказа client.unsupported-version замена объявляемой версии на версию официального клиента без подтверждённой совместимости означала бы попытку пройти серверный контроль версии через подмену значения. Поля Mica остались 0.2.16 и 216. В этом этапе sessionInit не отправлялся, запрос кода не выполнялся, нового ответа сервера авторизации нет.
+
+## Этап 2.29 — выбор параметров совместимости
+
+Пара ClientVersion отделена от внутренней версии Mica и сведений о публичном релизе. Перед телефонной авторизацией проверяется DEB, при недоступности — RPM, затем читается ограниченный локальный кэш. Сведения из кэша помечаются как ранее полученные; они не подтверждают совместимость. Один заранее сформированный DeviceProfile передаётся в Kotlin TLS или Kolibri JNI. При ошибке версии метаданные проверяются повторно, без повторной отправки запроса.
+
+Поддерживаемая пара DESKTOP для телефонной авторизации не установлена; до её подтверждения этот режим завершает работу до соединения с MAX. Диагностический MobileSessionProbe сохраняет прежний профиль для проверки sessionInit. Добавлены локальные проверки чтения кэша, его независимости от параметров авторизации и сериализации синтетической пары. Полная сборка на Windows и интеграционные тесты ещё не выполнены. Реальных запросов авторизации не проводилось.
+
+## Checkpoint 42 — persistent user session
+
+The project owner reports successful live MAX trials for TCP/TLS, sessionInit, phone authorization, two-factor authentication, persistence across restarts, LOGIN (opcode 19), decoding the LOGIN reply, and replacement of the saved token with the renewed token. Tested profile: DESKTOP, appVersion 26.42.0, buildNumber 216. The compatibility cache still distinguishes release observations from explicitly confirmed configuration. No real-account trial was repeated during this checkpoint audit.
+
+SessionStore loads the saved token after sessionInit and submits LOGIN. First sign-in saves the received token before LOGIN. A nonblank replacement from a successful LOGIN is stored using atomic replacement where supported. A refused restoration retains the saved token and closes the connection. Plaintext storage under the current user's .mica directory is temporary. There is no background refresh, OS-backed credential store, or explicit session reset. The current success check accepts a nonempty opcode-19 OK map without an error field, even if there is no replacement token. No end-to-end live reproducibility check was run as part of publication.
+
+Native receive allows 16 MiB wire frames and up to 32 MiB decompressed payload, with bounded LZ4 and Zstd handling. Normalized JNI replies use a full u32 length. Kotlin accepts decimalized integer map keys on that path and rejects collisions after normalization. Standard outbound frames stay within 64 KiB. See the module documentation for exact container limits.
+
+Next milestones: protected credential storage and explicit reset, then separate work on chat listing. Chat listing, history and sending messages are not implemented.
+
+Checkpoint audit passed: Gradle assemble and check, including the isolated LOGIN/replacement test, 14 protocol groups and 4,000 synthetic inputs. Cargo passed four Rust tests. The loopback JNI DLL completed three series of 1,000 measured binary round trips and 1,000 native session lifecycle checks. Logs emitted opcode, command, sequence and outcome metadata. No live user session was loaded or modified during the audit.

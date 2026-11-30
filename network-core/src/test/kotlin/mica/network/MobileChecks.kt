@@ -87,7 +87,7 @@ fun main(args: Array<String>) {
         val request = MaxMobileContract(edited).openingBody()
         check(request.fields.keys == setOf("deviceId", "mt_instanceid", "clientSessionId", "userAgent"))
         check(request.fields["userAgent"] == LocalContract.fields(
-            "deviceName" to Value.Text("Mica"), "appVersion" to Value.Text("0.2.16"),
+            "deviceName" to Value.Text("Mica"), "appVersion" to Value.Text(MaxClientCompatibility.ADVERTISED_APP_VERSION),
             "buildNumber" to Value.Integer(216.toBigInteger()), "locale" to Value.Text("ru"),
             "timezone" to Value.Text("UTC"), "screen" to Value.Text("1920x1080"),
             "deviceLocale" to Value.Text("ru"), "deviceType" to Value.Text("DESKTOP")
@@ -95,6 +95,16 @@ fun main(args: Array<String>) {
         check(MaxWebContract(edited).openingBody().fields["deviceId"] == request.fields["deviceId"])
         val packet = Packet(10, 0, 1, 6, request)
         check(PacketCodec.decode(PacketCodec.encode(packet)) == packet)
+        // Synthetic compatibility data: serialization only, no MAX connection.
+        val synthetic = ClientVersion("99.0.1", 1234)
+        val selected = DeviceProfile.load(profilePath, compatibility = synthetic)
+        val selectedBody = MaxMobileContract(selected).openingBody()
+        val serialized = PacketCodec.decode(PacketCodec.encode(packet.copy(body = selectedBody)))
+        val agent = (serialized.body as Value.Object).fields["userAgent"] as Value.Object
+        check(agent.fields["appVersion"] == Value.Text(synthetic.appVersion))
+        check(agent.fields["buildNumber"] == Value.Integer(synthetic.buildNumber.toBigInteger()))
+        check(selected.installationId == edited.installationId && selected.instanceId == edited.instanceId)
+        check(MicaApplication.VERSION == "0.2.16" && MicaApplication.BUILD == 216)
     } finally {
         Files.deleteIfExists(profilePath)
         Files.deleteIfExists(profileDirectory)
@@ -127,6 +137,7 @@ fun main(args: Array<String>) {
     println("PASS sessionInit reply classification and disclosure allowlist")
     val directory = Path.of(args.single())
     val trust = loopbackTrust(directory.resolve("trust.p12"))
+    checkSessionStorage(directory, trust)
     check(Launch.parse(arrayOf("--mobile")) == Launch.Mobile(false))
     check(Launch.parse(arrayOf("--mobile", "--confirm-launch")) == Launch.Mobile(true))
     check(runCatching { MobileTarget.real(false) }.isFailure)
@@ -303,6 +314,19 @@ private fun checkVersionProvider() {
         val persisted = Files.readString(cache)
         check("platform=DESKTOP" in persisted && "observedVersion=26.42.0" in persisted)
         check("confirmedMicaVersion" !in persisted && "buildNumber" !in persisted)
+        check(MaxClientCompatibility.desktopPhoneVersion() == null)
+        val unavailable = MaxVersionProvider(cache) { throw java.io.IOException("offline") }
+        val fallback = checkNotNull(unavailable.refresh())
+        check(fallback.fromCache && fallback.release.version == "26.42.0")
+        check(unavailable.check() == null)
+        check(Files.readString(cache) == persisted)
+        // Observation files are not a source of confirmed client compatibility.
+        Files.writeString(cache, persisted + "confirmedMicaVersion=99.0.1\nconfirmedMicaBuildNumber=1234\n")
+        check(unavailable.refresh()?.fromCache == true)
+        check(MaxClientCompatibility.desktopPhoneVersion() == null)
+        Files.writeString(cache, persisted.replace("platform=DESKTOP", "platform=ANDROID"))
+        check(unavailable.refresh() == null)
+        Files.writeString(cache, persisted)
         val primary = "repodata/" + "a".repeat(64) + "-primary.xml.gz"
         val compressed = java.io.ByteArrayOutputStream()
         java.util.zip.GZIPOutputStream(compressed).use {
@@ -323,5 +347,42 @@ private fun checkVersionProvider() {
     } finally {
         Files.deleteIfExists(cache)
         Files.deleteIfExists(directory)
+    }
+}
+
+private fun checkSessionStorage(directory: Path, trust: SSLContext) {
+    val home = Files.createTempDirectory("mica-session-fixture")
+    val oldHome = System.getProperty("user.home")
+    val file = home.resolve(".mica").resolve("session.token")
+    try {
+        // SessionStore resolves its path on first use in this isolated test JVM.
+        System.setProperty("user.home", home.toString())
+        check(SessionStore.load() == null)
+        SessionStore.save("fixture-original")
+        check(SessionStore.load() == "fixture-original")
+        peer(directory, script = { socket ->
+            socket.reply(socket.packet())
+            val login = socket.packet()
+            check(login.opcode == 19)
+            check(login.body == LocalContract.fields(
+                "token" to Value.Text("fixture-original"),
+                "interactive" to Value.Bool(true),
+                "presenceSync" to Value.Integer((-1).toBigInteger())
+            ))
+            socket.reply(login, LocalContract.fields("token" to Value.Text("fixture-renewed")))
+            check(socket.inputStream.read() == -1)
+        }, client = { port ->
+            Network(MobileTls(MobileTarget.local(port, trust)), ProtocolLog {}, MaxMobileContract()).use {
+                it.start()
+                check(SessionStore.restore(it, "fixture-original"))
+            }
+        })
+        check(SessionStore.load() == "fixture-renewed")
+        println("PASS isolated session storage, LOGIN and refreshed token")
+    } finally {
+        System.setProperty("user.home", oldHome)
+        Files.deleteIfExists(file)
+        Files.deleteIfExists(file.parent)
+        Files.deleteIfExists(home)
     }
 }

@@ -11,7 +11,7 @@ import mica.protocol.Value
 
 fun main(args: Array<String>) {
     check(args.size == 1)
-    val payload = "https://example.invalid/synthetic/Мика?ticket=test-✓"
+    val payload = "https://example.invalid/synthetic/РњРёРєР°?ticket=test-вњ“"
     val image = LocalQr.image(payload)
     val width = image.width
     val height = image.height
@@ -56,7 +56,7 @@ fun main(args: Array<String>) {
     check(profile.keys == setOf("deviceId", "userAgent"))
     check((profile["userAgent"] as Value.Object).fields == mapOf(
         "deviceType" to Value.Text("WEB"), "deviceName" to Value.Text("Mica"),
-        "appVersion" to Value.Text("0.2.16"), "buildNumber" to Value.Integer(216.toBigInteger()),
+        "appVersion" to Value.Text(MaxClientCompatibility.ADVERTISED_APP_VERSION), "buildNumber" to Value.Integer(216.toBigInteger()),
         "locale" to Value.Text("ru"), "timezone" to Value.Text("UTC"), "screen" to Value.Text("1280x720")
     ))
     check(MaxWebContract().openingBody().fields["deviceId"] != profile["deviceId"])

@@ -13,14 +13,25 @@ internal object MicaApplication {
     const val BUILD = 216
 }
 
+internal data class ClientVersion(val appVersion: String, val buildNumber: Int) {
+    init {
+        require(appVersion.matches(Regex("[0-9]{1,5}(?:\\.[0-9]{1,5}){2}")))
+        require(buildNumber > 0)
+    }
+}
+
 internal object MaxClientCompatibility {
     const val WIRE_VERSION = 10
-    val CONFIRMED_PHONE_VERSION: String? = null
 
-    // This Mica profile opens sessionInit. Phone authorization rejected this pair.
-    // Change the advertised pair only once support for this implementation is established.
-    const val ADVERTISED_APP_VERSION = "0.2.16"
+    // This pair is known only to open sessionInit, not to authorize a user.
+    const val ADVERTISED_APP_VERSION = "26.42.0"
     const val ADVERTISED_BUILD_NUMBER = 216
+    val SESSION_ONLY = ClientVersion(ADVERTISED_APP_VERSION, ADVERTISED_BUILD_NUMBER)
+
+    // Populate only with a supported DESKTOP pair for this implementation.
+    // Public package release metadata is not evidence of protocol compatibility.
+    private val confirmedDesktopPhone: ClientVersion? = null
+    fun desktopPhoneVersion(): ClientVersion? = confirmedDesktopPhone
 }
 
 internal data class DeviceProfile(
@@ -67,9 +78,11 @@ internal data class DeviceProfile(
     })
 
     companion object {
-        fun installed(): DeviceProfile = load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"))
+        fun installed(compatibility: ClientVersion = MaxClientCompatibility.SESSION_ONLY): DeviceProfile =
+            load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"), compatibility = compatibility)
 
-        fun load(file: Path, localFixture: Boolean = false): DeviceProfile {
+        fun load(file: Path, localFixture: Boolean = false,
+                 compatibility: ClientVersion = MaxClientCompatibility.SESSION_ONLY): DeviceProfile {
             if (!Files.exists(file)) {
                 Files.createDirectories(file.toAbsolutePath().parent)
                 val profile = DeviceProfile()
@@ -108,8 +121,8 @@ internal data class DeviceProfile(
                 architecture = optional("arch"),
                 fixedSessionId = if (localFixture) values.getProperty("clientSessionId").toInt() else null,
                 deviceName = if (localFixture) values.getProperty("deviceName") else MicaApplication.NAME,
-                appVersion = if (localFixture) values.getProperty("appVersion") else MaxClientCompatibility.ADVERTISED_APP_VERSION,
-                buildNumber = if (localFixture) values.getProperty("buildNumber").toInt() else MaxClientCompatibility.ADVERTISED_BUILD_NUMBER
+                appVersion = if (localFixture) values.getProperty("appVersion") else compatibility.appVersion,
+                buildNumber = if (localFixture) values.getProperty("buildNumber").toInt() else compatibility.buildNumber
             )
         }
     }

@@ -128,7 +128,8 @@ mod tests {
     use super::protocol::{codec,compress,framing};
     #[test]
     fn rejects_unbounded_or_partial_frames() {
-        assert!(framing::size(&[10,1,0,0,0,0,0,1,0,0]).is_err());
+        assert!(framing::size(&[10,1,0,0,0,0,0,255,255,255]).is_err());
+        assert!(framing::size(&[10,1,0,0,0,0,0,1,0,0]).is_ok());
         assert!(codec::normalize(&[10,1,0,0,0,0,0,0,0,1]).is_err());
         let packet = |body: &[u8]| {
             let mut p = vec![10,1,0,1,0,6];
@@ -143,7 +144,9 @@ mod tests {
     }
     #[test]
     fn enforces_expansion_limits() {
-        let input = vec![1u8;65537];
+        let valid = vec![1u8; 1024 * 1024];
+        assert_eq!(compress::decompress(&lz4_flex::block::compress(&valid)).unwrap(), valid);
+        let input = vec![1u8; super::protocol::MAX_BODY + 1];
         assert!(compress::decompress(&lz4_flex::block::compress(&input)).is_err());
         let z = zstd::stream::encode_all(input.as_slice(),1).unwrap();
         assert!(compress::decompress(&z).is_err());

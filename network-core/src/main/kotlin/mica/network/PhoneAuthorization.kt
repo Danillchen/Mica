@@ -83,10 +83,17 @@ internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) 
         return result(body)
     }
 
+    var sessionToken: String? = null
+        private set
+
     private fun result(body: Value.Object): PhoneResult {
         val attributes = body.fields["tokenAttrs"] as? Value.Object ?: return PhoneResult.MALFORMED
         val login = attributes.fields["LOGIN"] as? Value.Object
-        if (login?.text("token") != null) return PhoneResult.AUTHORIZED
+        val token = login?.text("token")
+        if (token != null) {
+            sessionToken = token
+            return PhoneResult.AUTHORIZED
+        }
         if (attributes.fields["REGISTER"] is Value.Object) return PhoneResult.REGISTRATION_REQUIRED
         return PhoneResult.MALFORMED
     }

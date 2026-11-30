@@ -10,6 +10,10 @@ object Limits {
     const val PACKET = 64 * 1024
     const val HEADER = 10
     const val PAYLOAD = PACKET - HEADER
+    const val NORMALIZED_PAYLOAD = 32 * 1024 * 1024
+    const val NORMALIZED_PACKET = NORMALIZED_PAYLOAD + HEADER
+    const val NORMALIZED_COLLECTION = 16384
+    const val NORMALIZED_VALUES = 262144
     const val DEPTH = 16
     const val COLLECTION = 256
     const val VALUES = 4096
@@ -80,19 +84,32 @@ object PacketCodec {
             .putInt(payload.size).put(payload).array()
     }
 
-    fun decode(bytes: ByteArray): Packet {
-        if (bytes.size > Limits.PACKET) reject(Problem.SIZE)
+    fun decode(bytes: ByteArray): Packet = decodeFrame(bytes, false)
+
+    /** Only for frames already validated and decompressed by the native transport. */
+    fun decodeNormalized(bytes: ByteArray): Packet = decodeFrame(bytes, true)
+
+    private fun decodeFrame(bytes: ByteArray, normalized: Boolean): Packet {
+        val max = if (normalized) Limits.NORMALIZED_PACKET else Limits.PACKET
+        if (bytes.size > max) reject(Problem.SIZE)
         if (bytes.size < Limits.HEADER) reject(Problem.TRUNCATED)
         val header = ByteBuffer.wrap(bytes)
         val version = header.get().toInt() and 255
         val command = header.get().toInt() and 255
         val sequence = header.short.toInt() and 65535
         val opcode = header.short.toInt() and 65535
-        val length = payloadLength(bytes)
+        val length = if (normalized) {
+            header.getInt(6).also {
+                if (it !in 0..Limits.NORMALIZED_PAYLOAD) reject(Problem.SIZE)
+            }
+        } else payloadLength(bytes)
         header.position(Limits.HEADER)
         if (length > header.remaining()) reject(Problem.TRUNCATED)
         if (length < header.remaining()) reject(Problem.TRAILING)
-        val body = if (length == 0) Value.Nil else MessagePackAdapter.decode(bytes, Limits.HEADER, length)
+        val body = if (length == 0) Value.Nil else if (normalized) {
+            MessagePackAdapter.decode(bytes, Limits.HEADER, length,
+                Limits.NORMALIZED_COLLECTION, Limits.NORMALIZED_VALUES, allowIntegerKeys = true)
+        } else MessagePackAdapter.decode(bytes, Limits.HEADER, length)
         return Packet(version, command, sequence, opcode, body)
     }
 

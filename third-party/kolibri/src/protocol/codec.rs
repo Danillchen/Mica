@@ -14,7 +14,7 @@ pub fn normalize_traced(frame: &[u8], note: impl Fn(&str)) -> Result<Vec<u8>, Er
         &decoded
     };
     if header[6] == 0 { note("DECOMPRESS.UNCOMPRESSED"); }
-    if !body.is_empty() { packet::validate(body).map_err(|_| { note("MSGPACK.INVALID_OR_LIMIT"); Error })?; }
+    if !body.is_empty() { packet::validate_incoming(body).map_err(|_| { note("MSGPACK.INVALID_OR_LIMIT"); Error })?; }
     note("MSGPACK.OK");
     let mut out = Vec::with_capacity(HEADER + body.len());
     out.extend_from_slice(&header[..6]);
@@ -46,7 +46,7 @@ pub fn encode_with_cmd(cmd: u8, opcode: u16, payload: &[u8], seq: u16) -> Vec<u8
 
 pub fn outgoing(frame: &[u8]) -> Result<Vec<u8>, Error> {
     let header: &[u8; HEADER] = frame.get(..HEADER).ok_or(Error)?.try_into().map_err(|_| Error)?;
-    if framing::size(header)? != frame.len() || header[0] != 10 || header[1] != 0 || header[6] != 0 {
+    if frame.len() > 65536 || framing::size(header)? != frame.len() || header[0] != 10 || header[1] != 0 || header[6] != 0 {
         return Err(Error);
     }
     let body = &frame[HEADER..];

@@ -42,3 +42,9 @@ $env:JAVA_HOME = $jdk
 `coreJar` содержит классы Mica, а зависимости остаются отдельными. `check` запускает изоляцию, функциональные проверки и 4000 псевдослучайных входов с фиксированным seed и бюджетом 5 секунд между проверками итераций. Тесты работают с JVM heap cap 128 МиБ и печатают суммарные аллокации тестового потока, включая создание входных массивов и исключений.
 
 До реального испытания нужны разрешённый сценарий доступа MAX, контракт форматов и кодов операций, подтверждённые TLS-узлы, документированный штатный вход и согласованные обязательные поля. Необходимость сжатия и его алгоритм нужно подтвердить отдельно. Android-сборка и совместимость с рабочим сервисом не проверены.
+
+## Kolibri normalized replies
+
+The Kotlin transport-facing frame starts with the same version, command, sequence and opcode. The final four header bytes are a big-endian payload size with no compression flag on this internal path. The normalized payload limit is 32 MiB. Normalized decoding allows up to 16,384 elements or map pairs per collection and 262,144 total values including keys. The existing 16-level depth, string and binary limits remain in effect.
+
+Only normalized replies accept MessagePack integer map keys. Their decimal text becomes the Kotlin map key. A text key and integer key that normalize to the same value are rejected as duplicates. Ordinary Kotlin frame decoding and outbound serialization retain their stricter limits.

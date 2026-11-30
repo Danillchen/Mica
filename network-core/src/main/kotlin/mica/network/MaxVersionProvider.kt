@@ -20,17 +20,50 @@ internal class MaxVersionProvider(
     private val open: (URI) -> InputStream = ::readIndex
 ) {
     data class Release(val version: String, val source: URI)
+    data class Observation(val release: Release, val checkedAt: Instant,
+                           val fromCache: Boolean, val cacheStored: Boolean)
 
-    fun check(): Release? {
-        val observed = runCatching { desktopDeb() }.getOrNull()
+    // Preserve the existing fresh-only API for diagnostics and tests.
+    fun check(): Release? = refresh(allowCached = false)?.release
+
+    fun refresh(allowCached: Boolean = true): Observation? {
+        val release = runCatching { desktopDeb() }.getOrNull()
             ?: runCatching { desktopRpm() }.getOrNull()
-            ?: return null
+        if (release == null) return if (allowCached) readCache() else null
+        val checkedAt = Instant.now()
+        val stored = runCatching { save(release, checkedAt) }.isSuccess
+        return Observation(release, checkedAt, fromCache = false, cacheStored = stored)
+    }
+
+    private fun readCache(): Observation? = runCatching {
+        val data = Properties().apply {
+            Files.newInputStream(cache).use { input ->
+                val bytes = input.readNBytes(16 * 1024 + 1)
+                require(bytes.size <= 16 * 1024)
+                load(bytes.inputStream())
+            }
+        }
+        require(data.getProperty("platform") == "DESKTOP")
+        val version = data.getProperty("observedVersion")
+        require(RELEASE_VERSION.matches(version))
+        val source = URI.create(data.getProperty("source"))
+        val relative = RPM_BASE.relativize(source)
+        require(source == DEB || (RPM_PRIMARY.matches(relative.toString()) && RPM_BASE.resolve(relative) == source))
+        val checkedAt = Instant.parse(data.getProperty("checkedAt"))
+        require(!checkedAt.isAfter(Instant.now()))
+        Observation(Release(version, source), checkedAt, fromCache = true, cacheStored = true)
+    }.getOrNull()
+
+    private fun save(observed: Release, checkedAt: Instant) {
         val data = Properties().apply {
             setProperty("platform", "DESKTOP")
             setProperty("observedVersion", observed.version)
             setProperty("source", observed.source.toString())
-            setProperty("checkedAt", Instant.now().toString())
-            MaxClientCompatibility.CONFIRMED_PHONE_VERSION?.let { setProperty("confirmedMicaVersion", it) }
+            setProperty("checkedAt", checkedAt.toString())
+            MaxClientCompatibility.desktopPhoneVersion()?.let {
+                setProperty("confirmedMicaVersion", it.appVersion)
+                setProperty("confirmedMicaBuildNumber", it.buildNumber.toString())
+            }
         }
         val directory = cache.toAbsolutePath().parent
         Files.createDirectories(directory)
@@ -41,7 +74,6 @@ internal class MaxVersionProvider(
         } finally {
             Files.deleteIfExists(temporary)
         }
-        return observed
     }
 
     private fun desktopDeb(): Release? {

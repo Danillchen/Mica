@@ -70,7 +70,10 @@ class Network internal constructor(
         check(stateRef.compareAndSet(ConnectionState.NEW, ConnectionState.CONNECTING))
         try {
             wire.connect(object : TransportListener {
-                override fun binary(bytes: ByteArray) = receive { PacketCodec.decode(bytes) }
+                override fun binary(bytes: ByteArray) = receive {
+                    if (wire is KolibriTransport) PacketCodec.decodeNormalized(bytes)
+                    else PacketCodec.decode(bytes)
+                }
                 override fun text(value: String) = receive { PacketCodec.decodeText(value) }
                 override fun failed(problem: NetworkProblem) { stop(problem) }
             })
@@ -129,13 +132,17 @@ class Network internal constructor(
         if (state in setOf(ConnectionState.CLOSED, ConnectionState.FAILED)) return
         try {
             val packet = decode()
+            println("KOTLIN.DECODE.OK opcode=${packet.opcode} cmd=${packet.command} seq=${packet.sequence}")
             if (packet.version != contract.version) throw NetworkFailure(NetworkProblem.FORMAT)
             val result = contract.dispatch(packet, exchange)
+            println("KOTLIN.DISPATCH.$result")
             if (result == ExchangeResult.CAPACITY) throw NetworkFailure(NetworkProblem.CAPACITY)
             if (result == ExchangeResult.WRONG_OPCODE) throw NetworkFailure(NetworkProblem.FORMAT)
         } catch (error: PacketException) {
+            println("KOTLIN.CODEC.ERROR ${error.problem}")
             stop(category(error.problem))
         } catch (error: NetworkFailure) {
+            println("KOTLIN.NETWORK.ERROR ${error.problem}")
             stop(error.problem)
         }
     }

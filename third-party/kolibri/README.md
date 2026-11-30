@@ -10,3 +10,9 @@
 Сборка Windows выполняется из этого каталога командой cargo build --locked --release. Проверки Rust — cargo test --locked --release. Для локального сравнения собрать отдельную DLL с --features loopback-check --target-dir <loopback-target>. Только она экспортирует подключение к 127.0.0.1 с тестовым сертификатом. Обе сборки используют Cargo.lock. В тестовом classpath network-core запустить mica.network.KolibriChecksKt с каталогом тестовых сертификатов и аргументом kotlin или kolibri. Аргумент lifecycle запускает проверку релизной библиотеки.
 
 Для будущего ручного испытания требуется обычный интерактивный терминал, JVM-параметр -Djava.library.path=<cargo-target>/release перед главным классом и параметры приложения --mobile --kolibri --confirm-launch. Kotlin-профиль Mica, формат ввода и остановка при отказе общие с прежним мобильным режимом.
+
+## Receive limits and JNI normalization
+
+Rust accepts incoming wire frames up to 16 MiB including the 10-byte header. Incoming wire length is still encoded in 24 bits. The outgoing cap remains 64 KiB. Decompressed payloads are bounded at 32 MiB. Raw LZ4 grows its output buffer within that cap, LZ4 frames support linked or independent standard blocks up to 4 MiB, and Zstd uses a maximum window log of 25.
+
+The JNI receive method still returns a byte array. Its internal header now uses a full big-endian u32 length for the decompressed payload, with Kotlin selecting decodeNormalized only for Kolibri. Incoming validation allows 16,384 entries per container and 262,144 total values, while depth and outgoing validation limits are preserved. Integer-key normalization occurs in the Kotlin decoder.

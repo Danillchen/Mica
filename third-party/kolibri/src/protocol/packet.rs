@@ -11,7 +11,7 @@ fn number(src: &mut &[u8], width: usize) -> Result<usize, Error> {
     take(src, width)?.iter().try_fold(0usize, |v, b| v.checked_mul(256)?.checked_add(*b as usize)).ok_or(Error)
 }
 
-fn value(src: &mut &[u8], depth: usize, budget: &mut usize) -> Result<(), Error> {
+fn value(src: &mut &[u8], depth: usize, budget: &mut usize, max_collection: usize) -> Result<(), Error> {
     if depth > 16 || *budget == 0 { return Err(Error); }
     *budget -= 1;
     let tag = number(src, 1)?;
@@ -39,16 +39,21 @@ fn value(src: &mut &[u8], depth: usize, budget: &mut usize) -> Result<(), Error>
             take(src,width)?; return Ok(());
         }
     };
-    if count > 256 { return Err(Error); }
+    if count > max_collection { return Err(Error); }
     for _ in 0..count {
-        if map { value(src, depth + 1, budget)?; }
-        value(src, depth + 1, budget)?;
+        if map { value(src, depth + 1, budget, max_collection)?; }
+        value(src, depth + 1, budget, max_collection)?;
     }
     Ok(())
 }
 
+pub fn validate_incoming(mut src: &[u8]) -> Result<(), Error> {
+    value(&mut src, 0, &mut 262144, 16384)?;
+    if src.is_empty() { Ok(()) } else { Err(Error) }
+}
+
 pub fn validate(mut src: &[u8]) -> Result<(), Error> {
-    value(&mut src, 0, &mut 4096)?;
+    value(&mut src, 0, &mut 4096, 256)?;
     if src.is_empty() { Ok(()) } else { Err(Error) }
 }
 

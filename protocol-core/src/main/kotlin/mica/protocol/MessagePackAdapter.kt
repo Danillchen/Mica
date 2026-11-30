@@ -15,7 +15,7 @@ internal object MessagePackAdapter {
     private val lower = BigInteger.valueOf(Long.MIN_VALUE)
     private val upper = BigInteger.ONE.shiftLeft(64).subtract(BigInteger.ONE)
 
-    private class Container(val array: MutableList<Value>?, val map: MutableMap<String, Value>?, var left: Int) {
+    private class Container(val array: MutableList<Value>?, val map: MutableMap<String, Value>?, var left: Int, private val allowIntegerKeys: Boolean = false) {
         private var key: String? = null
 
         fun add(value: Value) {
@@ -23,7 +23,17 @@ internal object MessagePackAdapter {
             else {
                 val name = key
                 if (name == null) {
-                    val parsed = (value as? Value.Text)?.value ?: reject(Problem.TYPE)
+                    val parsed = when (value) {
+                        is Value.Text -> value.value
+                        is Value.Integer -> {
+                            if (!allowIntegerKeys) reject(Problem.TYPE)
+                            value.value.toString()
+                        }
+                        else -> {
+                            println("MSGPACK.UNSUPPORTED_KEY_TYPE " + value.javaClass.simpleName)
+                            reject(Problem.TYPE)
+                        }
+                    }
                     if (map!!.containsKey(parsed)) reject(Problem.DUPLICATE)
                     key = parsed
                 } else {
@@ -35,7 +45,8 @@ internal object MessagePackAdapter {
         }
     }
 
-    fun decode(bytes: ByteArray, offset: Int, length: Int): Value = translate {
+    fun decode(bytes: ByteArray, offset: Int, length: Int,
+        collectionLimit: Int = Limits.COLLECTION, valueLimit: Int = Limits.VALUES, allowIntegerKeys: Boolean = false): Value = translate {
         MessagePack.newDefaultUnpacker(bytes, offset, length).use { input ->
             val stack = ArrayDeque<Container>()
             var reserved = 1
@@ -68,14 +79,14 @@ internal object MessagePackAdapter {
                         if (stack.size >= Limits.DEPTH) reject(Problem.DEPTH)
                         val map = type == ValueType.MAP
                         val count = if (map) input.unpackMapHeader() else input.unpackArrayHeader()
-                        if (count !in 0..Limits.COLLECTION) reject(Problem.SIZE)
+                        if (count !in 0..collectionLimit) reject(Problem.SIZE)
                         val slots = if (map) count * 2 else count
-                        if (slots > Limits.VALUES - reserved) reject(Problem.SIZE)
+                        if (slots > valueLimit - reserved) reject(Problem.SIZE)
                         if (slots.toLong() > remaining()) reject(Problem.TRUNCATED)
                         reserved += slots
                         if (map) {
                             val fields = LinkedHashMap<String, Value>()
-                            child = Container(null, fields, slots)
+                            child = Container(null, fields, slots, allowIntegerKeys)
                             Value.Object(fields)
                         } else {
                             val values = ArrayList<Value>(count)

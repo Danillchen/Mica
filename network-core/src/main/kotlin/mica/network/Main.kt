@@ -84,6 +84,17 @@ fun main(args: Array<String>) {
     println(if (launch is Launch.Local) "Local integrated client completed" else "Trial finished; connection closed.")
 }
 
+private fun reportDesktopRelease(provider: MaxVersionProvider) {
+    val observed = provider.refresh()
+    if (observed == null) {
+        println("MAX Desktop release metadata unavailable.")
+        return
+    }
+    val origin = if (observed.fromCache) "cached, checked ${observed.checkedAt}" else "fresh"
+    println("MAX Desktop release: ${observed.release.version} ($origin).")
+    if (!observed.cacheStored) println("Release metadata could not be cached.")
+}
+
 private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     if (!confirmed) {
         println("No connection attempted. Use --mobile --confirm-launch only when ready for one trial.")
@@ -95,9 +106,15 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         kotlin.system.exitProcess(3)
     }
     println(FirstRealLogin.permissionNotice)
+    val versionProvider = MaxVersionProvider.installed()
+    reportDesktopRelease(versionProvider)
+    val compatibility = MaxClientCompatibility.desktopPhoneVersion()
+    ?: MaxClientCompatibility.SESSION_ONLY
+    println("Mica compatibility: appVersion=${compatibility.appVersion}; buildNumber=${compatibility.buildNumber}")
+    val profile = DeviceProfile.installed(compatibility)
     val wire = if (kolibri) null else MobileTls(MobileTarget.real(confirmed))
-    val network = if (wire == null) KolibriTransport.network(confirmed)
-        else Network(wire, ProtocolLog { println(it) }, MaxMobileContract(DeviceProfile.installed()))
+    val network = if (wire == null) KolibriTransport.network(confirmed, profile = profile)
+        else Network(wire, ProtocolLog { println(it) }, MaxMobileContract(profile))
     val hook = Thread({ network.close() }, "mica-mobile-cancel")
     val runtime = Runtime.getRuntime()
     runtime.addShutdownHook(hook)
@@ -106,13 +123,19 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         network.start()
         println("TCP and TLS established; application session opened.")
         stage = "phone authorization"
-        val versionProvider = MaxVersionProvider.installed()
-        fun reportRelease() {
-            val release = runCatching { versionProvider.check() }.getOrNull()
-            println(if (release == null) "MAX Desktop release metadata unavailable."
-                else "MAX Desktop release: ${release.version}. Mica phone compatibility is unconfirmed.")
-        }
-        reportRelease()
+        val savedToken = SessionStore.load()
+
+        if (savedToken != null) {
+            stage = "session restoration"
+            println("Saved session found.")
+            if (SessionStore.restore(network, savedToken)) {
+                println("Session restored.")
+                0
+            } else {
+                println("Session not confirmed. Token retained.")
+                1
+            }
+        } else {
         var authorizationStep = "code request"
         val localPhone = System.getenv("MICA_LOCAL_PHONE")?.takeIf { it.matches(Regex("\\+[1-9][0-9]{6,14}")) }
         val flow = PhoneAuthorization { request ->
@@ -127,7 +150,7 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
                 val error = fields?.get("error")
                 val code = (error as? mica.protocol.Value.Text)
                     ?: ((error as? mica.protocol.Value.Object)?.fields?.get("code") as? mica.protocol.Value.Text)
-                if (code?.value == "client.unsupported-version") reportRelease()
+                if (code?.value == "client.unsupported-version") reportDesktopRelease(versionProvider)
             }
             reply
         }
@@ -151,7 +174,21 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         }, { println(it) })
         println("Authorization result: $result")
         if (result == PhoneResult.ACCESS_REQUIRED) println("Server reported an explicit access requirement.")
-        if (result == PhoneResult.AUTHORIZED) 0 else 1
+        if (result == PhoneResult.AUTHORIZED) {
+            stage = "session storage"
+            val token = requireNotNull(flow.sessionToken)
+            SessionStore.save(token)
+            println("Session token saved.")
+            stage = "initial synchronization"
+            if (SessionStore.restore(network, token)) {
+                println("Session established.")
+                0
+            } else {
+                println("Session not confirmed. Token retained.")
+                1
+            }
+        } else 1
+        }
     } catch (error: Exception) {
         val cause = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
         val failure = cause.filterIsInstance<NetworkFailure>().firstOrNull()?.problem ?: network.failure
@@ -160,7 +197,10 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
                 NetworkProblem.TIMEOUT
             } else NetworkProblem.TRANSPORT
         if (wire != null) println("Transport status: TCP=${wire.tcpEstablished}; TLS=${wire.tlsEstablished}")
-        cause.filterIsInstance<NetworkFailure>().firstOrNull()?.sessionReply?.let { println("Session reply: " + it.summary()) }
+        cause.filterIsInstance<NetworkFailure>().firstOrNull()?.sessionReply?.let {
+            println("Session reply: " + it.summary())
+            if (it.terminalCode == "client.unsupported-version") reportDesktopRelease(versionProvider)
+        }
         println("Stopped at $stage: $failure")
         1
     } finally {

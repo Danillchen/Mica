@@ -58,6 +58,23 @@ fun main() {
         check(PacketCodec.decode(payload(exact.array())).body is Value.Array)
     }
 
+    test("native normalized payload larger than 24-bit wire length") {
+        val count = 1025
+        val raw = ByteBuffer.allocate(3 + count * (3 + Limits.STRING))
+        raw.put(0xdc.toByte()).putShort(count.toShort())
+        repeat(count) {
+            raw.put(0xda.toByte()).putShort(Limits.STRING.toShort())
+            raw.position(raw.position() + Limits.STRING)
+        }
+        val frame = payload(raw.array())
+        check(raw.capacity() > 0xffffff)
+        check((PacketCodec.decodeNormalized(frame).body as Value.Array).values.size == count)
+        failWith(Problem.SIZE) { PacketCodec.decode(frame) }
+        failWith(Problem.SIZE) {
+            PacketCodec.decodeNormalized(payload(byteArrayOf(), length = Limits.NORMALIZED_PAYLOAD + 1))
+        }
+    }
+
     test("binary field and UTF-8 byte boundaries") {
         val data = Value.Binary(ByteArray(Limits.BINARY))
         val text = Value.Text("я".repeat(Limits.STRING / 2))
