@@ -14,31 +14,54 @@ internal object KolibriNative {
     external fun connect(id: Long): Int
     external fun send(id: Long, frame: ByteArray): Int
     external fun receive(id: Long): ByteArray?
+    external fun diagnostic(id: Long): String
     external fun close(id: Long)
 }
 
 internal class KolibriTransport internal constructor(private val id: Long, private val start: (Long) -> Int = KolibriNative::connect) : WireTransport {
     companion object {
-        fun network(confirmed: Boolean): Network {
+        fun network(confirmed: Boolean, report: (String) -> Unit = ::println): Network {
             require(confirmed)
-            val id = KolibriNative.create()
+            val id = try { KolibriNative.create() } catch (error: LinkageError) {
+                report("DLL_OR_JNI." + error.javaClass.simpleName)
+                throw NetworkFailure(NetworkProblem.TRANSPORT)
+            }
+            report("DLL.OK")
             if (id == 0L) throw NetworkFailure(NetworkProblem.CAPACITY)
-            return Network(KolibriTransport(id), ProtocolLog {}, MaxMobileContract())
+            report("NATIVE_SESSION.OK")
+            return Network(KolibriTransport(id).also { it.report = report }, ProtocolLog {}, MaxMobileContract())
         }
     }
 
+    private var report: (String) -> Unit = {}
     private val closed = AtomicBoolean()
     private val started = AtomicBoolean()
     private val writer = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, ArrayBlockingQueue(Limits.PENDING))
     private val pending = mutableSetOf<CompletableFuture<Unit>>()
     @Volatile private var listener: TransportListener? = null
 
+    private fun failureCategory(): NetworkProblem {
+        val codes = KolibriNative.diagnostic(id).split(' ')
+        return when {
+            codes.any { it.endsWith(".TIMEOUT") } -> NetworkProblem.TIMEOUT
+            codes.any { it.startsWith("CERTIFICATE.") && it != "CERTIFICATE.OK" ||
+                it.startsWith("TLS.") && it != "TLS.OK" } -> NetworkProblem.TLS
+            codes.any { it.startsWith("TCP.") && it != "TCP.OK" } -> NetworkProblem.TCP
+            codes.any { it.startsWith("DNS.") && it !in setOf("DNS.OK", "DNS.START") } -> NetworkProblem.DNS
+            "HEADER.SIZE_LIMIT" in codes -> NetworkProblem.SIZE
+            "DECOMPRESS.INVALID_OR_LIMIT" in codes -> NetworkProblem.COMPRESSION
+            codes.any { it in setOf("HEADER.INVALID", "MSGPACK.INVALID_OR_LIMIT", "SEND.INVALID_FRAME") } -> NetworkProblem.FORMAT
+            else -> NetworkProblem.TRANSPORT
+        }
+    }
+
     override fun connect(listener: TransportListener) {
         check(started.compareAndSet(false, true))
         this.listener = listener
         if (start(id) == 0) {
+            val problem = failureCategory()
             close()
-            throw NetworkFailure(NetworkProblem.TRANSPORT)
+            throw NetworkFailure(problem)
         }
         Thread({
             try {
@@ -46,7 +69,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
                     val frame = KolibriNative.receive(id) ?: break
                     listener.binary(frame)
                 }
-            } finally { abort(NetworkProblem.TRANSPORT) }
+            } finally { if (!closed.get()) abort(failureCategory()) }
         }, "mica-kolibri-reader").start()
     }
 
@@ -61,7 +84,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
         writer.execute {
             try {
                 if (KolibriNative.send(id, frame) == 1) task.complete(Unit)
-                else abort(NetworkProblem.TRANSPORT)
+                else if (!closed.get()) abort(failureCategory())
             } finally { frame.fill(0) }
         }
         task
@@ -74,6 +97,8 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
     private fun finish(problem: NetworkProblem?) {
         val tasks = synchronized(pending) {
             if (!closed.compareAndSet(false, true)) return
+            val diagnostic = KolibriNative.diagnostic(id)
+            report(diagnostic)
             KolibriNative.close(id)
             writer.shutdownNow()
             pending.toList()
@@ -82,4 +107,3 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
         if (problem != null) listener?.failed(problem)
     }
 }
-

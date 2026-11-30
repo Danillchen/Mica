@@ -64,6 +64,9 @@ internal class MobileTls(
     @Volatile var tlsEstablished = false
         private set
 
+    @Volatile var diagnostic = ""
+        private set
+
     override fun connect(listener: TransportListener) {
         val socket = synchronized(lock) {
             check(!closed && this.listener == null)
@@ -95,6 +98,7 @@ internal class MobileTls(
             tlsEstablished = true
             Thread({ readPackets(secured, listener) }, "mica-mobile-reader").start()
         } catch (error: Exception) {
+            diagnostic = stage.name + "." + generateSequence<Throwable>(error) { it.cause }.take(6).joinToString(".") { it.javaClass.simpleName }
             val issue = when (error) {
                 is NetworkFailure -> error.problem
                 is UnknownHostException -> NetworkProblem.DNS
@@ -195,4 +199,3 @@ internal class MobileTls(
 
     private fun failed(problem: NetworkProblem) = CompletableFuture.failedFuture<Unit>(NetworkFailure(problem))
 }
-

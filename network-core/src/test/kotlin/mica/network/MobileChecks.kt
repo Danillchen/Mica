@@ -107,6 +107,17 @@ fun main(args: Array<String>) {
     })
     println("PASS TCP/TLS + fragmented and coalesced packets, correlation, events and close")
 
+    peer(directory, script = { socket ->
+        val opening = socket.packet()
+        socket.outputStream.write(PacketCodec.encode(opening.copy(command = 3, body = LocalContract.fields())))
+        socket.outputStream.flush()
+    }, client = { port ->
+        Network(MobileTls(MobileTarget.local(port, trust)), ProtocolLog {}, MaxMobileContract()).use { net ->
+            expect(NetworkProblem.APPLICATION_REJECTED) { net.start() }
+        }
+    })
+    println("PASS session rejection survives immediate peer close")
+
     for ((label, problem, bytes) in listOf(
         Triple("oversize", NetworkProblem.SIZE, ByteArray(10).apply { this[7] = 0x01; this[9] = 0x01 }),
         Triple("compressed", NetworkProblem.COMPRESSION, ByteArray(10).apply { this[6] = 1 }),
@@ -201,4 +212,3 @@ fun main(args: Array<String>) {
     check(logs.none { "marker" in it.toString() || "+12025550101" in it.toString() })
     println("PASS integrated phone mode, metadata-only journal and close without synchronization")
 }
-

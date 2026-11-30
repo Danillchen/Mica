@@ -123,7 +123,7 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         if (result == PhoneResult.AUTHORIZED) 0 else 1
     } catch (error: Exception) {
         val cause = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
-        val failure = network.failure ?: cause.filterIsInstance<NetworkFailure>().firstOrNull()?.problem
+        val failure = cause.filterIsInstance<NetworkFailure>().firstOrNull()?.problem ?: network.failure
             ?: if (cause.any { it is java.util.concurrent.TimeoutException ||
                     it is mica.protocol.ExchangeException && it.result == mica.protocol.ExchangeResult.TIMEOUT }) {
                 NetworkProblem.TIMEOUT
@@ -138,4 +138,3 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     println("Local connection closed.")
     kotlin.system.exitProcess(status)
 }
-

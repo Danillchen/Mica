@@ -108,12 +108,13 @@ class Network internal constructor(
             return CompletableFuture.failedFuture(error)
         }
         val result = CompletableFuture<Packet>()
-        sending.whenComplete { _, error ->
-            if (error != null && result.completeExceptionally(error)) ticket.response.cancel(false)
-        }
         ticket.response.whenComplete { reply, error ->
             if (error == null) result.complete(reply)
             else if (result.completeExceptionally(error)) sending.cancel(false)
+        }
+        // A correlated reply may already exist when a peer closes immediately after replying.
+        sending.whenComplete { _, error ->
+            if (error != null && result.completeExceptionally(error)) ticket.response.cancel(false)
         }
         result.whenComplete { _, _ ->
             if (result.isCancelled) {

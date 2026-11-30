@@ -1,4 +1,6 @@
 mod protocol;
+mod diagnostic;
+use diagnostic::{Trace, io_reason};
 
 use jni::{JNIEnv, objects::{JByteArray, JObject}, sys::{jbyteArray, jint, jlong}};
 use std::{collections::HashMap, sync::{Arc, Mutex, OnceLock, atomic::{AtomicI64, Ordering}}, time::Duration};
@@ -12,6 +14,7 @@ struct Session {
     cancelled: watch::Sender<bool>,
     input: OnceCell<AsyncMutex<ReadHalf<Stream>>>,
     output: OnceCell<AsyncMutex<WriteHalf<Stream>>>,
+    trace: Trace,
     started: std::sync::atomic::AtomicBool,
 }
 static REGISTRY: OnceLock<Mutex<HashMap<i64, Arc<Session>>>> = OnceLock::new();
@@ -36,14 +39,17 @@ pub extern "system" fn Java_mica_network_KolibriNative_create(_: JNIEnv, _: JObj
     let Ok(mut entries) = registry().lock() else { return 0 };
     if !entries.is_empty() { return 0; }
     let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1)) else { return 0 };
-    entries.insert(id, Arc::new(Session { cancelled: watch::channel(false).0, input: OnceCell::new(), output: OnceCell::new(), started: false.into() }));
+    entries.insert(id, Arc::new(Session { cancelled: watch::channel(false).0, input: OnceCell::new(), output: OnceCell::new(), trace: Trace::default(), started: false.into() }));
     id
 }
 
 #[no_mangle]
 pub extern "system" fn Java_mica_network_KolibriNative_connect(_: JNIEnv, _: JObject, id: jlong) -> jint {
     let mut roots = RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    if roots.add(tokio_rustls::rustls::pki_types::CertificateDer::from(include_bytes!("../../../trust/russian-root.der").as_slice())).is_err() { return 0; }
+    if roots.add(tokio_rustls::rustls::pki_types::CertificateDer::from(include_bytes!("../../../trust/russian-root.der").as_slice())).is_err() {
+        if let Some(s) = session(id) { s.trace.note("CERTIFICATE.ROOT_PARSE_FAILED"); }
+        return 0;
+    }
     connect(id, HOST, 443, roots)
 }
 
@@ -64,14 +70,19 @@ fn connect(id: jlong, host: &'static str, port: u16, roots: RootCertStore) -> ji
     let result = RUNTIME.get().unwrap().block_on(cancellable(&s, async {
         timeout(DEADLINE, async {
             let cfg = ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
-            let addr = tokio::net::lookup_host((host,port)).await.ok()?.next()?;
-            let tcp = TcpStream::connect(addr).await.ok()?;
-            let tls = TlsConnector::from(Arc::new(cfg)).connect(ServerName::try_from(host).ok()?, tcp).await.ok()?;
+            s.trace.note("DNS.START");
+            let addr = tokio::net::lookup_host((host,port)).await.map_err(|e| s.trace.note(io_reason("DNS",&e))).ok()?.next().or_else(|| {s.trace.note("DNS.EMPTY"); None})?;
+            s.trace.note("DNS.OK");
+            let tcp = TcpStream::connect(addr).await.map_err(|e| s.trace.note(io_reason("TCP",&e))).ok()?;
+            s.trace.note("TCP.OK");
+            let tls = TlsConnector::from(Arc::new(cfg)).connect(ServerName::try_from(host).ok()?, tcp).await.map_err(|e| s.trace.note(io_reason("TLS",&e))).ok()?;
+            s.trace.note("CERTIFICATE.OK");
+            s.trace.note("TLS.OK");
             let (read,write) = tokio::io::split(tls);
             s.input.set(AsyncMutex::new(read)).ok()?;
             s.output.set(AsyncMutex::new(write)).ok()?;
             Some(())
-        }).await.ok().flatten()
+        }).await.map_err(|_| s.trace.note("CONNECT.TIMEOUT")).ok().flatten()
     }));
     i32::from(result.is_some())
 }
@@ -81,10 +92,12 @@ pub extern "system" fn Java_mica_network_KolibriNative_send(env: JNIEnv, _: JObj
     let Some(s) = session(id) else { return 0 };
     if !matches!(env.get_array_length(&bytes), Ok(10..=65536)) { return 0; }
     let Ok(frame) = env.convert_byte_array(bytes) else { return 0 };
-    let Ok(frame) = protocol::codec::outgoing(&frame) else { return 0 };
+    let Ok(frame) = protocol::codec::outgoing(&frame) else { s.trace.note("SEND.INVALID_FRAME"); return 0 };
     let sent = RUNTIME.get().unwrap().block_on(cancellable(&s, async {
         let mut writer = s.output.get()?.lock().await;
-        timeout(DEADLINE, writer.write_all(&frame)).await.ok()?.ok()
+        timeout(DEADLINE, writer.write_all(&frame)).await.map_err(|_| s.trace.note("SEND.TIMEOUT")).ok()?.map_err(|e| s.trace.note(io_reason("SEND",&e))).ok()?;
+        s.trace.note("SEND.OK");
+        Some(())
     }));
     i32::from(sent.is_some())
 }
@@ -94,7 +107,7 @@ pub extern "system" fn Java_mica_network_KolibriNative_receive(env: JNIEnv, _: J
     let Some(s) = session(id) else { return std::ptr::null_mut() };
     let frame = RUNTIME.get().unwrap().block_on(cancellable(&s, async {
         let mut reader = s.input.get()?.lock().await;
-        protocol::framing::read(&mut *reader).await.ok()
+        protocol::framing::read(&mut *reader, &s.trace).await.ok()
     }));
     frame.and_then(|bytes| env.byte_array_from_slice(&bytes).ok()).map_or(std::ptr::null_mut(), |a| a.into_raw())
 }
@@ -104,6 +117,11 @@ pub extern "system" fn Java_mica_network_KolibriNative_close(_: JNIEnv, _: JObje
     if let Ok(mut entries) = registry().lock() {
         if let Some(s) = entries.remove(&id) { s.cancelled.send_replace(true); }
     }
+}
+#[no_mangle]
+pub extern "system" fn Java_mica_network_KolibriNative_diagnostic(env: JNIEnv, _: JObject, id: jlong) -> jni::sys::jstring {
+    let text = session(id).map_or_else(|| "SESSION.CLOSED".to_string(), |s| s.trace.snapshot());
+    env.new_string(text).map_or(std::ptr::null_mut(), |v| v.into_raw())
 }
 #[cfg(test)]
 mod tests {
@@ -161,4 +179,3 @@ mod roundtrip_checks {
         assert_eq!(codec::normalize(&compressed).unwrap(), packet);
     }
 }
-
