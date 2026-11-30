@@ -4,12 +4,9 @@ import mica.protocol.Exchange
 import mica.protocol.ExchangeResult
 import mica.protocol.Packet
 import mica.protocol.Value
-import java.util.concurrent.ThreadLocalRandom
 
 internal class MaxMobileContract(
-    private val profile: DeviceProfile = DeviceProfile(),
-    private val runtime: JvmRuntime = JvmRuntime.current(),
-    private val clientSessionId: Int = ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)
+    private val profile: DeviceProfile = DeviceProfile()
 ) : SessionContract {
     private val webResponses = MaxWebContract(profile)
     override val version = MaxSessionProtocol.VERSION
@@ -21,8 +18,8 @@ internal class MaxMobileContract(
     override fun openingBody() = LocalContract.fields(
         "deviceId" to Value.Text(profile.installationId.toString()),
         "mt_instanceid" to Value.Text(profile.instanceId.toString()),
-        "clientSessionId" to Value.Integer(clientSessionId.toBigInteger()),
-        "userAgent" to profile.userAgent(runtime)
+        "clientSessionId" to Value.Integer(profile.clientSessionId.toBigInteger()),
+        "userAgent" to profile.userAgent(web = false)
     )
 
     override fun isOpenReply(packet: Packet) = webResponses.isOpenReply(packet)

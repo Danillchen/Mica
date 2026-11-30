@@ -17,14 +17,6 @@ internal object MaxSessionProtocol {
     const val VERSION = 10
 }
 
-internal data class JvmRuntime(val osVersion: String, val architecture: String) {
-    companion object {
-        fun current() = JvmRuntime(
-            System.getProperty("os.name") + " " + System.getProperty("os.version"),
-            System.getProperty("os.arch")
-        )
-    }
-}
 internal data class DeviceProfile(
     val installationId: UUID = UUID.randomUUID(),
     val instanceId: UUID = UUID.randomUUID(),
@@ -33,29 +25,36 @@ internal data class DeviceProfile(
     val timezone: String = "UTC",
     val deviceLocale: String = language,
     val mobileClientType: String? = null,
-    val pushDeviceType: String? = null
+    val pushDeviceType: String? = null,
+    val osVersion: String? = null,
+    val architecture: String? = null,
+    private val fixedSessionId: Int? = null,
+    private val deviceName: String = MicaApplication.NAME,
+    private val appVersion: String = MicaApplication.VERSION,
+    private val buildNumber: Int = MicaApplication.BUILD
 ) {
     init {
         require(screen.matches(Regex("[1-9][0-9]{1,3}x[1-9][0-9]{1,3}")))
         require(listOf(language, deviceLocale).all { it.matches(Regex("[a-z]{2,3}(-[A-Z]{2})?")) })
-        // This build has no confirmed MAX type for its JVM client and no push provider.
-        require(mobileClientType == null && pushDeviceType == null)
+        require((fixedSessionId ?: 1) > 0 && buildNumber > 0)
         require(runCatching { java.time.ZoneId.of(timezone) }.isSuccess)
     }
 
-    fun userAgent(runtime: JvmRuntime? = null): Value.Object = Value.Object(buildMap {
-        put("deviceName", Value.Text(MicaApplication.NAME))
-        put("appVersion", Value.Text(MicaApplication.VERSION))
-        put("buildNumber", Value.Integer(MicaApplication.BUILD.toBigInteger()))
+    val clientSessionId = fixedSessionId ?: java.util.concurrent.ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)
+
+    fun userAgent(web: Boolean = true): Value.Object = Value.Object(buildMap {
+        put("deviceName", Value.Text(deviceName))
+        put("appVersion", Value.Text(appVersion))
+        put("buildNumber", Value.Integer(buildNumber.toBigInteger()))
         put("locale", Value.Text(language))
         put("timezone", Value.Text(timezone))
         put("screen", Value.Text(screen))
-        if (runtime == null) {
+        if (web) {
             put("deviceType", Value.Text("WEB"))
         } else {
             put("deviceLocale", Value.Text(deviceLocale))
-            put("osVersion", Value.Text(runtime.osVersion))
-            put("arch", Value.Text(runtime.architecture))
+            osVersion?.let { put("osVersion", Value.Text(it)) }
+            architecture?.let { put("arch", Value.Text(it)) }
             mobileClientType?.let { put("deviceType", Value.Text(it)) }
             pushDeviceType?.let { put("pushDeviceType", Value.Text(it)) }
         }
@@ -64,7 +63,7 @@ internal data class DeviceProfile(
     companion object {
         fun installed(): DeviceProfile = load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"))
 
-        fun load(file: Path): DeviceProfile {
+        fun load(file: Path, localFixture: Boolean = false): DeviceProfile {
             if (!Files.exists(file)) {
                 Files.createDirectories(file.toAbsolutePath().parent)
                 val profile = DeviceProfile()
@@ -88,13 +87,23 @@ internal data class DeviceProfile(
                 }
             }
             val values = Properties().apply { Files.newBufferedReader(file).use { load(it) } }
+            require(localFixture == (values.getProperty("scope") == "loopback"))
+            fun optional(key: String) = values.getProperty(key)?.takeIf { it.isNotBlank() }
             return DeviceProfile(
                 UUID.fromString(values.getProperty("installationId")),
                 UUID.fromString(values.getProperty("instanceId")),
                 values.getProperty("screen"),
                 values.getProperty("language"),
                 values.getProperty("timezone"),
-                values.getProperty("deviceLocale", values.getProperty("language"))
+                values.getProperty("deviceLocale", values.getProperty("language")),
+                mobileClientType = if (localFixture) optional("deviceType") else null,
+                pushDeviceType = if (localFixture) optional("pushDeviceType") else null,
+                osVersion = optional("osVersion"),
+                architecture = optional("arch"),
+                fixedSessionId = if (localFixture) values.getProperty("clientSessionId").toInt() else null,
+                deviceName = if (localFixture) values.getProperty("deviceName") else MicaApplication.NAME,
+                appVersion = if (localFixture) values.getProperty("appVersion") else MicaApplication.VERSION,
+                buildNumber = if (localFixture) values.getProperty("buildNumber").toInt() else MicaApplication.BUILD
             )
         }
     }
