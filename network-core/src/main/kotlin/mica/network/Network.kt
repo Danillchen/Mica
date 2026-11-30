@@ -54,20 +54,22 @@ class Network internal constructor(
 ) : AutoCloseable {
     constructor(wire: LoopbackWss, log: ProtocolLog = ProtocolLog {}) : this(wire, log, LocalContract)
     private val exchange = Exchange(log, contract.firstSequence)
-    private val stateRef = AtomicReference(ConnectionState.NEW)
+    private data class Status(val state: ConnectionState, val failure: NetworkProblem? = null)
+    private val initial = Status(ConnectionState.NEW)
+    private val connecting = Status(ConnectionState.CONNECTING)
+    private val stateRef = AtomicReference(initial)
     private val terminated = CompletableFuture<Unit>()
-    val state: ConnectionState get() = stateRef.get()
+    val state: ConnectionState get() = stateRef.get().state
     @Volatile var transportEstablished = false
         private set
-    @Volatile var failure: NetworkProblem? = null
-        private set
+    val failure: NetworkProblem? get() = stateRef.get().failure
 
     fun onTermination(action: () -> Unit) { terminated.thenRun(action) }
 
     internal val authorization get() = contract.authorization
 
     fun start() {
-        check(stateRef.compareAndSet(ConnectionState.NEW, ConnectionState.CONNECTING))
+        check(stateRef.compareAndSet(initial, connecting))
         try {
             wire.connect(object : TransportListener {
                 override fun binary(bytes: ByteArray) = receive {
@@ -80,7 +82,7 @@ class Network internal constructor(
             transportEstablished = true
             val opened = transmit(contract.openOpcode, contract.openingBody(), 10_000).get(11, TimeUnit.SECONDS)
             if (!contract.isOpenReply(opened)) throw NetworkFailure(NetworkProblem.FORMAT)
-            check(stateRef.compareAndSet(ConnectionState.CONNECTING, ConnectionState.OPEN))
+            check(stateRef.compareAndSet(connecting, Status(ConnectionState.OPEN)))
         } catch (error: Exception) {
             val underlying = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
             val transportError = underlying.filterIsInstance<NetworkFailure>().firstOrNull()
@@ -149,19 +151,23 @@ class Network internal constructor(
 
     private fun stop(problem: NetworkProblem) {
         val previous = stateRef.getAndUpdate {
-            if (it == ConnectionState.CLOSED) ConnectionState.CLOSED else ConnectionState.FAILED
+            if (it.state == ConnectionState.CLOSED || it.state == ConnectionState.FAILED) it
+            else Status(ConnectionState.FAILED, problem)
         }
-        if (previous == ConnectionState.CLOSED || previous == ConnectionState.FAILED) return
-        failure = problem
-        exchange.close()
-        terminated.complete(Unit)
-        wire.abort(problem)
+        if (previous.state == ConnectionState.CLOSED || previous.state == ConnectionState.FAILED) return
+        try {
+            exchange.close()
+        } finally {
+            try { wire.abort(problem) } finally { terminated.complete(Unit) }
+        }
     }
 
     override fun close() {
-        if (stateRef.getAndSet(ConnectionState.CLOSED) == ConnectionState.CLOSED) return
-        exchange.close()
-        terminated.complete(Unit)
-        wire.close()
+        if (stateRef.getAndUpdate { it.copy(state = ConnectionState.CLOSED) }.state == ConnectionState.CLOSED) return
+        try {
+            exchange.close()
+        } finally {
+            try { wire.close() } finally { terminated.complete(Unit) }
+        }
     }
 }

@@ -4,6 +4,7 @@ import mica.protocol.Limits
 import mica.protocol.ProtocolLog
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -82,16 +83,31 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
         if (bytes.size !in Limits.HEADER..Limits.PACKET) return@synchronized CompletableFuture.failedFuture(NetworkFailure(NetworkProblem.SIZE))
         if (pending.size >= Limits.PENDING) return@synchronized CompletableFuture.failedFuture(NetworkFailure(NetworkProblem.CAPACITY))
         val task = CompletableFuture<Unit>()
-        val frame = bytes.copyOf()
+        val write = QueuedWrite(bytes.copyOf(), task)
         pending.add(task)
         task.whenComplete { _, _ -> synchronized(pending) { pending.remove(task) } }
-        writer.execute {
-            try {
-                if (KolibriNative.send(id, frame) == 1) task.complete(Unit)
-                else if (!closed.get()) abort(failureCategory())
-            } finally { frame.fill(0) }
+        try {
+            writer.execute(write)
+        } catch (_: RejectedExecutionException) {
+            write.clear()
+            task.completeExceptionally(NetworkFailure(NetworkProblem.CAPACITY))
         }
         task
+    }
+
+    private inner class QueuedWrite(
+        private val frame: ByteArray,
+        private val task: CompletableFuture<Unit>
+    ) : Runnable {
+        override fun run() {
+            try {
+                if (task.isDone || closed.get()) return
+                if (KolibriNative.send(id, frame) == 1) task.complete(Unit)
+                else if (!closed.get()) abort(failureCategory())
+            } finally { clear() }
+        }
+
+        fun clear() { frame.fill(0) }
     }
 
     override fun ping() = CompletableFuture.failedFuture<Unit>(NetworkFailure(NetworkProblem.FORMAT))
@@ -102,9 +118,9 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
         val tasks = synchronized(pending) {
             if (!closed.compareAndSet(false, true)) return
             val diagnostic = KolibriNative.diagnostic(id)
-            report(diagnostic)
             KolibriNative.close(id)
-            writer.shutdownNow()
+            writer.shutdownNow().filterIsInstance<QueuedWrite>().forEach(QueuedWrite::clear)
+            runCatching { report(diagnostic) }
             pending.toList()
         }
         tasks.forEach { it.completeExceptionally(NetworkFailure(problem ?: NetworkProblem.CLOSED)) }

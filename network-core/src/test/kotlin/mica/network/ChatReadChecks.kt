@@ -1,0 +1,43 @@
+package mica.network
+import mica.protocol.Value
+import mica.protocol.Packet
+internal fun checkChatRead() {
+    fun obj(vararg p: Pair<String, Value>) = Value.Object(mapOf(*p))
+    fun n(x: Long) = Value.Integer(x.toBigInteger())
+    fun t(x: String) = Value.Text(x)
+    fun arr(vararg v: Value) = Value.Array(v.toList())
+    val chat = ChatSummary(7.toBigInteger(), "Synthetic", ChatKind.GROUP, null, null)
+    val me = 1.toBigInteger()
+    check(ChatRead.requestBody(chat.id, 42.toBigInteger(), 100).fields == mapOf(
+        "type" to t("READ_MESSAGE"), "chatId" to n(7), "messageId" to n(42), "mark" to n(100)))
+    val p = Packet(10, 1, 1, 50, obj("unread" to n(2), "mark" to n(100)))
+    val mark = requireNotNull(ChatRead.result(p))
+    check(ChatRead.result(p.copy(command = 3)) == null)
+    check(ChatRead.result(p.copy(body = obj("mark" to n(100)))) == null)
+    val state = ChatRead.State(listOf(chat))
+    state.apply(chat.id, state.version(chat.id), mark)
+    check(state.unread(chat.id) == 2.toBigInteger())
+    val v = state.version(chat.id)
+    state.observe(Packet(10, 0, 1, 130, obj("chatId" to n(7), "userId" to n(2))), me)
+    check(state.unread(chat.id) == 2.toBigInteger())
+    state.observe(Packet(10, 0, 1, 130, obj("chatId" to n(7), "userId" to n(1))), me)
+    state.apply(chat.id, v, mark)
+    check(state.unread(chat.id) == null)
+    val contact = obj("id" to n(2), "names" to arr(obj("name" to t("Synthetic"), "firstName" to t("Synthetic"), "lastName" to t("Full name"))))
+    check(ChatList.contactName(contact) == "Synthetic Full name")
+    val contact2 = obj("names" to arr(obj("name" to t("Alias")), obj("name" to t("Alias Longer"))))
+    check(ChatList.contactName(contact2) == "Alias Longer")
+    val names = ChatSenderNames.parse(obj("contacts" to arr(contact)), setOf(2.toBigInteger()))
+    check(names[2.toBigInteger()] == "Synthetic Full name")
+    check(ChatSenderNames.parse(obj("contacts" to arr(contact)), emptySet()).isEmpty())
+    val msg = HistoryMessage(42.toBigInteger(), 2.toBigInteger(), 100, "Hello", false, false)
+    val history = HistorySnapshot(HistoryState.PRESENT, listOf(msg))
+    check(ChatHistory.lines(history, chat, me, names).last().contains("Synthetic Full name: Hello"))
+    val router = ChatLive.Router(me, state)
+    router.enter(chat, history, names)
+    check(router.latest() == msg)
+    val self = ChatList.parse(obj("profile" to obj("contact" to obj("id" to n(1))), "chats" to arr(
+        obj("id" to n(0), "type" to t("DIALOG"), "participants" to obj("1" to n(0))))))
+    check(self.chats.single().title == "Saved messages")
+    println("PASS full names, sender resolution, read request, state and event invalidation")
+}

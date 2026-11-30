@@ -50,7 +50,7 @@ internal object SessionStore {
         }
     }
 
-    fun restore(network: Network, token: String): Boolean {
+    fun restore(network: Network, token: String, onRestored: (Value.Object) -> Unit = {}): Boolean {
         val reply = network.request(
             19,
             LocalContract.fields(
@@ -74,6 +74,7 @@ internal object SessionStore {
             println("Session token renewed.")
         }
 
+        onRestored(body)
         return true
     }
 }

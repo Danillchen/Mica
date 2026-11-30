@@ -96,6 +96,22 @@ private fun reportDesktopRelease(provider: MaxVersionProvider) {
 }
 
 private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
+    var retries = 0
+    while (true) {
+        val status = runMobileOnce(confirmed, kolibri, retries > 0)
+        if (status != ReconnectPolicy.RETRY) kotlin.system.exitProcess(status)
+        if (retries >= ReconnectPolicy.MAX_RETRIES) {
+            println("RECONNECT.LIMIT; restart Mica manually.")
+            kotlin.system.exitProcess(1)
+        }
+        retries++
+        val delay = ReconnectPolicy.delayMillis(retries)
+        println("RECONNECT.WAIT attempt=$retries/${ReconnectPolicy.MAX_RETRIES}; seconds=${delay / 1000}")
+        Thread.sleep(delay)
+    }
+}
+
+private fun runMobileOnce(confirmed: Boolean, kolibri: Boolean, restoreOnly: Boolean): Int {
     if (!confirmed) {
         println("No connection attempted. Use --mobile --confirm-launch only when ready for one trial.")
         kotlin.system.exitProcess(3)
@@ -107,7 +123,6 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     }
     println(FirstRealLogin.permissionNotice)
     val versionProvider = MaxVersionProvider.installed()
-    reportDesktopRelease(versionProvider)
     val compatibility = MaxClientCompatibility.desktopPhoneVersion()
     ?: MaxClientCompatibility.SESSION_ONLY
     println("Mica compatibility: appVersion=${compatibility.appVersion}; buildNumber=${compatibility.buildNumber}")
@@ -119,75 +134,87 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     val runtime = Runtime.getRuntime()
     runtime.addShutdownHook(hook)
     var stage = "application session"
+    var canRestore = restoreOnly
     val status = try {
         network.start()
         println("TCP and TLS established; application session opened.")
         stage = "phone authorization"
+        fun restoreAndOpen(token: String, success: String): Int {
+            var snapshot: ChatSnapshot? = null
+            var ownId: java.math.BigInteger? = null
+            val restored = SessionStore.restore(network, token) { body ->
+                ownId = ChatHistory.ownId(body)
+                snapshot = ChatSync.complete(network, body)
+            }
+            if (!restored) {
+                println("Session not confirmed. Token retained.")
+                return 1
+            }
+            println(success)
+            ChatList.print(snapshot)
+            val health = ConnectionHealth.start(network)
+            health.use { ChatHistory.open(network, snapshot, console, ownId) }
+            return ConnectionHealth.exitStatus(network, health.result)
+        }
         val savedToken = SessionStore.load()
+        canRestore = canRestore || savedToken != null
 
-        if (savedToken != null) {
+        if (savedToken == null && restoreOnly) {
+            println("RECONNECT.NO_SAVED_SESSION; restart manually.")
+            1
+        } else if (savedToken != null) {
             stage = "session restoration"
             println("Saved session found.")
-            if (SessionStore.restore(network, savedToken)) {
-                println("Session restored.")
-                0
-            } else {
-                println("Session not confirmed. Token retained.")
-                1
-            }
+            restoreAndOpen(savedToken, "Session restored.")
         } else {
-        var authorizationStep = "code request"
-        val localPhone = System.getenv("MICA_LOCAL_PHONE")?.takeIf { it.matches(Regex("\\+[1-9][0-9]{6,14}")) }
-        val flow = PhoneAuthorization { request ->
-            stage = "phone authorization: $authorizationStep"
-            val reply = network.request(request.opcode, request.body, 10_000).get(11, TimeUnit.SECONDS)
-            val fields = (reply.body as? mica.protocol.Value.Object)?.fields
-            if (reply.command != 1 || fields == null || fields.containsKey("error")) {
-                val input = (request.body as? mica.protocol.Value.Object)?.fields.orEmpty()
-                val secrets = listOfNotNull(localPhone) + listOf("phone", "token", "verifyCode", "password", "trackId")
-                    .mapNotNull { (input[it] as? mica.protocol.Value.Text)?.value }
-                writeTerminalDetails(phoneReplyDetails(reply, secrets))
-                val error = fields?.get("error")
-                val code = (error as? mica.protocol.Value.Text)
-                    ?: ((error as? mica.protocol.Value.Object)?.fields?.get("code") as? mica.protocol.Value.Text)
-                if (code?.value == "client.unsupported-version") reportDesktopRelease(versionProvider)
+            reportDesktopRelease(versionProvider)
+            var authorizationStep = "code request"
+            val localPhone = System.getenv("MICA_LOCAL_PHONE")?.takeIf { it.matches(Regex("\\+[1-9][0-9]{6,14}")) }
+            val flow = PhoneAuthorization { request ->
+                stage = "phone authorization: $authorizationStep"
+                val reply = network.request(request.opcode, request.body, 10_000).get(11, TimeUnit.SECONDS)
+                val fields = (reply.body as? mica.protocol.Value.Object)?.fields
+                if (reply.command != 1 || fields == null || fields.containsKey("error")) {
+                    val input = (request.body as? mica.protocol.Value.Object)?.fields.orEmpty()
+                    val secrets = listOfNotNull(localPhone) + listOf("phone", "token", "verifyCode", "password", "trackId")
+                        .mapNotNull { (input[it] as? mica.protocol.Value.Text)?.value }
+                    writeTerminalDetails(phoneReplyDetails(reply, secrets))
+                    val error = fields?.get("error")
+                    val code = (error as? mica.protocol.Value.Text)
+                        ?: ((error as? mica.protocol.Value.Object)?.fields?.get("code") as? mica.protocol.Value.Text)
+                    if (code?.value == "client.unsupported-version") reportDesktopRelease(versionProvider)
+                }
+                reply
             }
-            reply
-        }
-        val result = flow.login({ input ->
-            val prompt = when (input) {
-                PhoneInput.NUMBER -> {
-                    if (localPhone != null) {
-                        println("Confirm phone number in this console.")
-                        return@login if (console.readLine("Send request for %s? Type YES: ", localPhone) == "YES")
-                            localPhone.toCharArray() else null
+            val result = flow.login({ input ->
+                val prompt = when (input) {
+                    PhoneInput.NUMBER -> {
+                        if (localPhone != null) {
+                            println("Confirm phone number in this console.")
+                            return@login if (console.readLine("Send request for %s? Type YES: ", localPhone) == "YES")
+                                localPhone.toCharArray() else null
+                        }
+                        "Phone in international format (hidden): "
                     }
-                    "Phone in international format (hidden): "
+                    PhoneInput.CODE -> {
+                        authorizationStep = "code verification"
+                        return@login console.readLine("Confirmation code: ")?.toCharArray()
+                    }
+                    PhoneInput.PASSWORD -> { authorizationStep = "additional password"; "Additional password (hidden): " }
                 }
-                PhoneInput.CODE -> {
-                    authorizationStep = "code verification"
-                    return@login console.readLine("Confirmation code: ")?.toCharArray()
-                }
-                PhoneInput.PASSWORD -> { authorizationStep = "additional password"; "Additional password (hidden): " }
-            }
-            console.readPassword("%s", prompt)
-        }, { println(it) })
-        println("Authorization result: $result")
-        if (result == PhoneResult.ACCESS_REQUIRED) println("Server reported an explicit access requirement.")
-        if (result == PhoneResult.AUTHORIZED) {
-            stage = "session storage"
-            val token = requireNotNull(flow.sessionToken)
-            SessionStore.save(token)
-            println("Session token saved.")
-            stage = "initial synchronization"
-            if (SessionStore.restore(network, token)) {
-                println("Session established.")
-                0
-            } else {
-                println("Session not confirmed. Token retained.")
-                1
-            }
-        } else 1
+                console.readPassword("%s", prompt)
+            }, { println(it) })
+            println("Authorization result: $result")
+            if (result == PhoneResult.ACCESS_REQUIRED) println("Server reported an explicit access requirement.")
+            if (result == PhoneResult.AUTHORIZED) {
+                stage = "session storage"
+                val token = requireNotNull(flow.sessionToken)
+                SessionStore.save(token)
+                canRestore = true
+                println("Session token saved.")
+                stage = "initial synchronization"
+                restoreAndOpen(token, "Session established.")
+            } else 1
         }
     } catch (error: Exception) {
         val cause = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
@@ -202,11 +229,13 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
             if (it.terminalCode == "client.unsupported-version") reportDesktopRelease(versionProvider)
         }
         println("Stopped at $stage: $failure")
-        1
+        val actualNetworkFailure = cause.filterIsInstance<NetworkFailure>().firstOrNull()?.problem ?: network.failure
+        val verdict = ConnectionHealth.classifyFailure(actualNetworkFailure, error)
+        if (canRestore && verdict == HealthResult.RETRY) ReconnectPolicy.RETRY else 1
     } finally {
         network.close()
         runCatching { runtime.removeShutdownHook(hook) }
     }
     println("Local connection closed.")
-    kotlin.system.exitProcess(status)
+    return status
 }

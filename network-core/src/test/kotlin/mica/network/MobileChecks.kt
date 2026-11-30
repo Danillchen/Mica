@@ -71,6 +71,13 @@ private fun expect(problem: NetworkProblem, action: () -> Unit) {
 
 fun main(args: Array<String>) {
     checkVersionProvider()
+    checkChatList()
+    checkChatSync()
+    checkChatHistory()
+    checkChatSend()
+    checkChatLive()
+    checkChatRead()
+    checkConnectionHealth()
     val fixturePath = Path.of("device-profile.loopback.properties")
     check(runCatching { DeviceProfile.load(fixturePath) }.isFailure)
     val fixtureProfile = DeviceProfile.load(fixturePath, localFixture = true)
