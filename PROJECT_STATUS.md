@@ -258,3 +258,14 @@ The owner reported a successful live experiment using Kolibri: SMS delivery, 2FA
 This checkpoint publishes the ANDROID profile and retains the existing version provider, profile version selection and build number. The Android prototype reuses the console protocol and authorization implementation, with Keystore-backed storage and foreground connection ownership. The offline test fixtures do not use a real account.
 
 Publication checks passed offline for the ANDROID configuration: debug and instrumentation APK builds, five Android JVM tests, and the full network-core and protocol-core Gradle checks. The instrumentation runner was built for this checkpoint, with its earlier emulator run recorded above.
+
+## Stage 53 — Android chat list
+
+- 53.1: fetch one additional chat page when a marker is available, merge chat rows, and resolve missing dialog names.
+- 53.2: parse and display last-message previews, timestamps and available unread counts.
+- 53.3: load avatars over HTTPS from the allowed host, with memory and bounded app-private disk caches.
+- 53.4: save local pins and their order, with drag reordering and a context menu.
+- 53.5.1: handle new-message events for known chats, deduplicate them and update preview, time and ordering. Increment unread only when an incoming sender can be established. If the initial unread count is unknown, show the observed count as a lower bound. Live verification of list updates and counters is deferred.
+
+The publication retains the ANDROID profile. Version selection, build number, local authorization and existing session data are outside this change. Offline debug APK assembly and nine Android unit tests passed, including four new-message event tests.
+The existing network-core and protocol-core Gradle checks also passed offline.

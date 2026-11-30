@@ -1,6 +1,25 @@
 package mica.android
 
 import android.os.Bundle
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import kotlin.math.roundToInt
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -10,6 +29,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -94,6 +118,101 @@ private fun Label(text: String, size: Int, color: Color = ink, weight: FontWeigh
 
 @Composable
 private fun MicaScreen(screen: ChatScreen, reset: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    var pinnedIds by remember(context) {
+        mutableStateOf(LocalChatPins.read(context))
+    }
+
+    var pinTarget by rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+
+    val stride = with(LocalDensity.current) { 81.dp.toPx() }
+    val haptic = LocalHapticFeedback.current
+
+    var draggedId by remember { mutableStateOf<String?>(null) }
+    var dragOrigin by remember { mutableIntStateOf(0) }
+    var dragDistance by remember { mutableFloatStateOf(0f) }
+    var dragOffset by remember { mutableFloatStateOf(0f) }
+
+    var originalOrder by remember {
+        mutableStateOf<List<String>>(emptyList())
+    }
+
+    fun visiblePins(): List<String> =
+        pinnedIds.filter { id ->
+            screen.chats.any { it.id == id }
+        }
+
+    fun startDrag(id: String) {
+        val index = visiblePins().indexOf(id)
+        if (index < 0) return
+
+        originalOrder = pinnedIds.toList()
+        draggedId = id
+        dragOrigin = index
+        dragDistance = 0f
+        dragOffset = 0f
+        pinTarget = null
+
+        haptic.performHapticFeedback(
+            HapticFeedbackType.LongPress
+        )
+    }
+
+    fun moveDrag(id: String, delta: Float) {
+        if (draggedId != id) return
+
+        val visible = visiblePins()
+        val current = visible.indexOf(id)
+
+        if (current < 0) return
+
+        dragDistance = (dragDistance + delta).coerceIn(
+            -dragOrigin * stride,
+            (visible.lastIndex - dragOrigin) * stride
+        )
+
+        val target = (
+            dragOrigin + (dragDistance / stride).roundToInt()
+        ).coerceIn(0, visible.lastIndex)
+
+        if (target != current) {
+            val updated = pinnedIds.toMutableList()
+            val destination = updated.indexOf(visible[target])
+
+            updated.remove(id)
+            updated.add(destination, id)
+
+            listState.requestScrollToItem(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
+
+            pinnedIds = updated
+        }
+
+        dragOffset = dragDistance -
+            (target - dragOrigin) * stride
+    }
+
+    fun finishDrag(completed: Boolean) {
+        if (draggedId == null) return
+
+        if (completed) {
+            LocalChatPins.save(context, pinnedIds)
+        } else {
+            pinnedIds = originalOrder
+        }
+
+        draggedId = null
+        dragOffset = 0f
+        dragDistance = 0f
+    }
+
     var query by rememberSaveable { mutableStateOf("") }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var menu by rememberSaveable { mutableStateOf(false) }
@@ -123,11 +242,35 @@ private fun MicaScreen(screen: ChatScreen, reset: () -> Unit) {
                 }
             )
             Spacer(Modifier.height(19.dp))
-            val chats = screen.chats.matching(query)
+            val chats = orderLocalChats(
+                screen.chats, pinnedIds
+            ).matching(query)
             if (chats.isEmpty() && query.isNotBlank()) Label("Чаты не найдены", 15, soft)
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 100.dp)) {
+            LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 100.dp)) {
                 items(chats, key = Chat::id) { chat ->
-                    ChatCard(chat) { selected = chat.id }
+                    ChatCard(
+                        chat = chat,
+                        open = { selected = chat.id },
+                        longPress = { pinTarget = chat.id },
+                        showMenu = pinTarget == chat.id,
+                        dismissMenu = { pinTarget = null },
+                        togglePin = {
+                            pinnedIds = LocalChatPins.toggle(
+                                context, chat.id
+                            )
+                            pinTarget = null
+                            scope.launch {
+                                listState.scrollToItem(0)
+                            }
+                        },
+                        canDrag = chat.pinned && query.isBlank(),
+                        dragging = draggedId == chat.id,
+                        offset = if (draggedId == chat.id)
+                            dragOffset else 0f,
+                        dragStart = { startDrag(chat.id) },
+                        dragMove = { moveDrag(chat.id, it) },
+                        dragEnd = { finishDrag(it) }
+                    )
                 }
             }
         }
@@ -141,6 +284,7 @@ private fun MicaScreen(screen: ChatScreen, reset: () -> Unit) {
         }
     }
     val chat = screen.chats.firstOrNull { it.id == selected }
+
     when {
         menu -> DemoDialog("Локальная сессия", "Удалить сохранённую сессию с этого устройства?",
             dismissed = { menu = false }, pin = reset, pinTitle = "Сбросить сессию")
@@ -151,26 +295,314 @@ private fun MicaScreen(screen: ChatScreen, reset: () -> Unit) {
 }
 
 @Composable
-private fun ChatCard(chat: Chat, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().height(73.dp).clip(cardShape)
-        .background(surface).border(1.dp, border, cardShape).clickable(onClick = open)
-        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(53.dp).clip(RoundedCornerShape(15.dp)).background(surface),
-            contentAlignment = Alignment.Center) {
-            Label(chat.title.take(1).uppercase(), 22, gold)
+@OptIn(ExperimentalFoundationApi::class)
+private fun ChatCard(
+    chat: Chat,
+    open: () -> Unit,
+    longPress: () -> Unit,
+    showMenu: Boolean,
+    dismissMenu: () -> Unit,
+    togglePin: () -> Unit,
+    canDrag: Boolean,
+    dragging: Boolean,
+    offset: Float,
+    dragStart: () -> Unit,
+    dragMove: (Float) -> Unit,
+    dragEnd: (Boolean) -> Unit
+) {
+    Box(
+        Modifier.fillMaxWidth()
+            .height(73.dp)
+            .zIndex(if (dragging) 2f else 0f)
+    ) {
+        Row(
+            Modifier.matchParentSize()
+                .graphicsLayer {
+                    translationY = offset
+                }
+                .shadow(
+                    if (dragging) 12.dp else 0.dp,
+                    cardShape
+                )
+                .clip(cardShape)
+                .background(surface)
+                .border(
+                    if (dragging) 1.5.dp else 1.dp,
+                    if (dragging) SolidColor(gold) else border,
+                    cardShape
+                )
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier.size(53.dp)
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(surface),
+                contentAlignment = Alignment.Center
+            ) {
+                ChatAvatar(chat)
+            }
+
+            Column(
+                Modifier.weight(1f)
+                    .padding(start = 13.dp, end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Label(
+                    chat.title, 16,
+                    weight = FontWeight.Normal
+                )
+
+                chat.preview?.let {
+                    Label(it, 13, soft)
+                }
+            }
+
+            Column(
+                Modifier.height(47.dp),
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Label(chat.time, 12, soft)
+
+                Row(
+                    horizontalArrangement =
+                        Arrangement.spacedBy(7.dp),
+                    verticalAlignment =
+                        Alignment.CenterVertically
+                ) {
+                    if ((chat.unread ?: 0) > 0) {
+                        Box(
+                            Modifier.size(24.dp)
+                                .background(gold, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Label(
+                                if (chat.unreadLowerBound)
+                                    "${chat.unread}+"
+                                else chat.unread.toString(),
+                                14,
+                                Color(0xFF231509),
+                                FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (chat.pinned) {
+                        Box(
+                            Modifier.size(19.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Glyph.Pin,
+                                Modifier.size(17.dp)
+                                    .semantics {
+                                        contentDescription =
+                                            "Закреплён"
+                                    }
+                            )
+                        }
+                    }
+                }
+            }
         }
-        Column(Modifier.weight(1f).padding(start = 13.dp, end = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Label(chat.title, 16, weight = FontWeight.Normal)
+
+        if (canDrag) {
+            Row(
+                Modifier.matchParentSize()
+                    .clip(cardShape)
+            ) {
+                Box(
+                    Modifier.weight(2f)
+                        .fillMaxHeight()
+                        .combinedClickable(
+                            onClick = open,
+                            onLongClick = longPress,
+                            onLongClickLabel = "Действия с чатом"
+                        )
+                )
+
+                ChatDragHandle(
+                    modifier = Modifier.weight(1f)
+                        .fillMaxHeight(),
+                    open = open,
+                    start = dragStart,
+                    move = dragMove,
+                    finish = dragEnd
+                )
+            }
+        } else {
+            Box(
+                Modifier.matchParentSize()
+                    .clip(cardShape)
+                    .combinedClickable(
+                        onClick = open,
+                        onLongClick = longPress,
+                        onLongClickLabel = "Действия с чатом"
+                    )
+            )
         }
-        Column(Modifier.height(47.dp), horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.SpaceBetween) {
-            Label(chat.time, 12, soft)
-            if (chat.pinned) Icon(Glyph.Pin, Modifier.size(19.dp).semantics { contentDescription = "Закреплён" })
-            else if (chat.unread > 0) Box(Modifier.size(24.dp).background(gold, CircleShape),
-                contentAlignment = Alignment.Center) { Label(chat.unread.toString(), 14, Color(0xFF231509), FontWeight.Bold) }
+
+        if (showMenu) {
+            ChatPinPopup(
+                pinned = chat.pinned,
+                dismiss = dismissMenu,
+                toggle = togglePin
+            )
         }
     }
 }
+
+@Composable
+private fun ChatDragHandle(
+    modifier: Modifier,
+    open: () -> Unit,
+    start: () -> Unit,
+    move: (Float) -> Unit,
+    finish: (Boolean) -> Unit
+) {
+    val latestOpen by rememberUpdatedState(open)
+    val latestStart by rememberUpdatedState(start)
+    val latestMove by rememberUpdatedState(move)
+    val latestFinish by rememberUpdatedState(finish)
+
+    Box(
+        modifier
+            .semantics {
+                contentDescription =
+                    "Переместить закреплённый чат"
+            }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false
+                    )
+
+                    down.consume()
+
+                    val shortPress = withTimeoutOrNull(
+                        viewConfiguration.longPressTimeoutMillis
+                    ) {
+                        val up = waitForUpOrCancellation()
+
+                        if (up != null) {
+                            up.consume()
+                            latestOpen()
+                        }
+
+                        true
+                    }
+
+                    if (shortPress == null) {
+                        latestStart()
+
+                        var completed = false
+
+                        try {
+                            completed = drag(down.id) { change ->
+                                val delta = change.positionChange().y
+                                change.consume()
+                                latestMove(delta)
+                            }
+                        } finally {
+                            latestFinish(completed)
+                        }
+                    }
+                }
+            }
+    )
+}
+
+@Composable
+private fun ChatPinPopup(
+    pinned: Boolean,
+    dismiss: () -> Unit,
+    toggle: () -> Unit
+) {
+    val margin = with(LocalDensity.current) {
+        6.dp.roundToPx()
+    }
+
+    val position = remember(margin) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val x = (
+                    anchorBounds.right -
+                        popupContentSize.width
+                ).coerceIn(
+                    0,
+                    maxOf(
+                        0,
+                        windowSize.width -
+                            popupContentSize.width
+                    )
+                )
+
+                val below = anchorBounds.bottom + margin
+
+                val y = if (
+                    below + popupContentSize.height <=
+                    windowSize.height
+                ) {
+                    below
+                } else {
+                    maxOf(
+                        0,
+                        anchorBounds.top -
+                            popupContentSize.height - margin
+                    )
+                }
+
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    Popup(
+        popupPositionProvider = position,
+        onDismissRequest = dismiss,
+        properties = PopupProperties(focusable = true)
+    ) {
+        val shape = RoundedCornerShape(17.dp)
+
+        Row(
+            Modifier.width(210.dp)
+                .height(55.dp)
+                .shadow(12.dp, shape)
+                .clip(shape)
+                .background(Color(0xFF25221E))
+                .border(
+                    1.dp,
+                    Color(0xFF514537),
+                    shape
+                )
+                .clickable {
+                    toggle()
+                    dismiss()
+                }
+                .padding(horizontal = 17.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            Icon(
+                Glyph.Pin,
+                Modifier.size(20.dp),
+                gold
+            )
+
+            Label(
+                if (pinned) "Открепить" else "Закрепить",
+                16
+            )
+        }
+    }
+}
+
 
 @Composable
 private fun AuthorizationScreen(

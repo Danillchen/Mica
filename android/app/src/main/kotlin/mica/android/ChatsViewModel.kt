@@ -25,7 +25,17 @@ internal enum class Connection(val title: String) {
 
 internal enum class AuthForm { Phone, Code, Password }
 internal data class Chat(
-    val id: String, val title: String, val time: String, val unread: Int = 0, val pinned: Boolean = false
+    val id: String,
+    val title: String,
+    val time: String,
+    val unread: Int? = null,
+    val pinned: Boolean = false,
+    val preview: String? = null,
+    val avatarUrl: String? = null,
+    val isSelf: Boolean = false,
+    val messageTime: Long? = null,
+    val lastMessageId: String? = null,
+    val unreadLowerBound: Boolean = false
 )
 internal data class ChatScreen(
     val connection: Connection = Connection.Connecting,
@@ -55,6 +65,7 @@ internal class ChatRepository(
     private val owner = Mutex()
     private val waiting = AtomicReference<Prompt?>()
     @Volatile private var network: Network? = null
+    private var ownUserId: java.math.BigInteger? = null
 
     fun submit(form: AuthForm, input: String) {
         val prompt = waiting.get() ?: return
@@ -140,8 +151,32 @@ internal class ChatRepository(
                         }
                     }
                     val events = launch(Dispatchers.IO) {
+                        val updater = ChatListEvents(ownUserId)
+
                         while (isActive) {
-                            while (active.pollEvent() != null) ensureActive()
+                            while (isActive) {
+                                val packet = active.pollEvent() ?: break
+                                val current = stateFlow.value
+
+                                if (current.connection == Connection.Ready) {
+                                    val updated = updater.apply(
+                                        current.chats,
+                                        packet,
+                                        ::formatChatTime
+                                    )
+
+                                    if (updated !== current.chats) {
+                                        stateFlow.value = current.copy(
+                                            chats = updated
+                                        )
+
+                                        NetDiagnostics.write(
+                                            "CHAT_LIVE UPDATED"
+                                        )
+                                    }
+                                }
+                            }
+
                             delay(100)
                         }
                     }
@@ -239,15 +274,52 @@ internal class ChatRepository(
             try { store.save(replacement) } finally { replacement.fill(0) }
         }
         stateFlow.value = ChatScreen(Connection.Syncing, resetAvailable = true)
-        val snapshot = ChatList.parse(login.body)
+        val profile = login.body.fields["profile"] as? Value.Object
+        val contact = profile?.fields?.get("contact") as? Value.Object
+
+        ownUserId = contact?.fields?.get("id").chatNumericId()
+
+        val snapshot = ChatSync.complete(active, login.body, NetDiagnostics::write)
         if (snapshot.state != ChatFieldState.PRESENT) {
             stateFlow.value = ChatScreen(Connection.Offline, error = "Не удалось загрузить список чатов.", resetAvailable = true)
             return
         }
-        val chats = snapshot.chats.map {
-            Chat(it.id.toString(), it.title?.let(ChatList::safeTitle) ?: "Чат", "",
-                it.unread?.takeIf { count -> count.bitLength() < 31 }?.toInt() ?: 0)
+        val chats = snapshot.chats.sortedWith(
+            compareByDescending<ChatSummary> {
+                it.lastMessageTime?.toBigInteger() ?: it.lastEventTime
+            }
+        ).map {
+            Chat(
+                id = it.id.toString(),
+                title = if (it.isSelf) "Избранное"
+                    else it.title?.let(ChatList::safeTitle) ?: "Чат",
+                time = formatChatTime(it.lastMessageTime
+                    ?: it.lastEventTime
+                        ?.takeIf { value -> value.bitLength() <= 63 }
+                        ?.toLong()),
+                unread = it.unread
+                    ?.takeIf { count -> count.bitLength() <= 31 }
+                    ?.toInt(),
+                preview = it.lastMessagePreview,
+                avatarUrl = it.avatarUrl,
+                isSelf = it.isSelf,
+                messageTime = it.lastMessageTime
+                    ?: it.lastEventTime
+                        ?.takeIf { value -> value.bitLength() <= 63 }
+                        ?.toLong(),
+                lastMessageId = it.lastMessageId?.toString()
+            )
         }
+
+        NetDiagnostics.write(
+            "CHAT_PREVIEWS known=${chats.count { it.preview != null }} total=${chats.size}"
+        )
+        NetDiagnostics.write(
+            "CHAT_TIMES known=${chats.count { it.time.isNotBlank() }} total=${chats.size}"
+        )
+        NetDiagnostics.write(
+            "CHAT_AVATARS known=${chats.count { it.avatarUrl != null }} total=${chats.size}"
+        )
         check(active.state == ConnectionState.OPEN) { "Connection lost during synchronization" }
         stateFlow.value = ChatScreen(Connection.Ready, chats, resetAvailable = true)
     }
@@ -289,7 +361,13 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         previous?.cancel()
         work = viewModelScope.launch {
             previous?.join()
-            if (repository.clear()) repository.run()
+            if (repository.clear()) {
+                withContext(Dispatchers.IO) {
+                    AvatarImages.clear(getApplication<Application>())
+                    LocalChatPins.clear(getApplication<Application>())
+                }
+                repository.run()
+            }
         }
     }
 
@@ -354,3 +432,22 @@ private fun connectionError(error: Throwable, problem: NetworkProblem?): String 
 
 internal fun List<Chat>.matching(query: String): List<Chat> =
     filter { it.title.contains(query.trim(), ignoreCase = true) }
+
+
+private fun formatChatTime(timestamp: Long?): String {
+    if (timestamp == null || timestamp <= 0) return ""
+
+    return runCatching {
+        val zone = java.time.ZoneId.systemDefault()
+        val date = java.time.Instant.ofEpochMilli(timestamp).atZone(zone)
+        val now = java.time.ZonedDateTime.now(zone)
+
+        val pattern = when {
+            date.toLocalDate() == now.toLocalDate() -> "HH:mm"
+            date.year == now.year -> "dd.MM"
+            else -> "dd.MM.yy"
+        }
+
+        date.format(java.time.format.DateTimeFormatter.ofPattern(pattern))
+    }.getOrDefault("")
+}

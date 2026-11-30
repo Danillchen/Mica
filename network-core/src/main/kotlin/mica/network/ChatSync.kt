@@ -34,20 +34,29 @@ internal object ChatSync {
     internal fun enrich(snapshot: ChatSnapshot, body: Value.Object, requested: List<BigInteger>): ChatSnapshot {
         val allowed = requested.toSet()
         val names = mutableMapOf<BigInteger, String>()
+        val avatars = mutableMapOf<BigInteger, String>()
         for (contact in body.fields["contacts"].items()) {
             val id = contact.fields()["id"].integer() ?: continue
             if (id !in allowed) continue
+            ChatList.contactAvatar(contact)?.let {
+                avatars.putIfAbsent(id, it)
+            }
             val name = ChatList.contactName(contact) ?: continue
             names.putIfAbsent(id, name)
         }
         return ChatSnapshot(snapshot.state, snapshot.chats.map { chat ->
-            if (chat.kind == ChatKind.DIALOG && chat.title == null) chat.copy(title = names[chat.peerId]) else chat
+            if (chat.kind == ChatKind.DIALOG) {
+                chat.copy(
+                    title = chat.title ?: names[chat.peerId],
+                    avatarUrl = chat.avatarUrl ?: avatars[chat.peerId]
+                )
+            } else chat
         }, snapshot.skipped)
     }
 
     // Schema-only aggregate: no IDs, values, dynamic map keys or message contents.
     internal fun schema(body: Value.Object): List<String> {
-        val relevant = Regex("(?i)(read|unread|count|marker|sync|state|counter|newmessage|lastEvent|participants|contacts|chats|profile|login2)")
+        val relevant = Regex("(?i)(read|unread|count|marker|sync|state|counter|message|lastEvent|participants|contacts|chats|profile|login2|icon|pin|options|modified|created)")
         val safe = Regex("[A-Za-z][A-Za-z0-9_]{0,47}")
         fun describe(objects: List<Value.Object>): String {
             val found = sortedMapOf<String, MutableSet<String>>()
@@ -70,20 +79,58 @@ internal object ChatSync {
         return listOf("LOGIN schema: ${describe(listOf(body))}", "CHAT schema: ${describe(chats)}")
     }
 
-    fun complete(network: Network, initial: Value.Object): ChatSnapshot {
+    private fun avatarSchema(label: String, body: Value.Object): String {
+        val keys = listOf(
+            "baseUrl", "baseRawUrl",
+            "baseIconUrl", "baseRawIconUrl"
+        )
+        val counts = sortedMapOf<String, Int>()
+        val hosts = sortedSetOf<String>()
+
+        val objects = body.fields["chats"].items() +
+            body.fields["contacts"].items()
+
+        for (item in objects) {
+            for (key in keys) {
+                val url = (item.fields()[key] as? Value.Text)?.value
+                    ?: continue
+
+                if (url.isBlank()) continue
+                counts[key] = (counts[key] ?: 0) + 1
+
+                val uri = runCatching {
+                    java.net.URI(url)
+                }.getOrNull() ?: continue
+
+                val host = uri.host ?: continue
+                if (uri.scheme.equals("https", ignoreCase = true) &&
+                    uri.userInfo == null &&
+                    host.matches(Regex("[A-Za-z0-9.-]{1,253}"))) {
+                    hosts.add(host.lowercase(java.util.Locale.ROOT))
+                }
+            }
+        }
+
+        return "AVATAR_SCHEMA $label fields=$counts hosts=$hosts"
+    }
+
+    fun complete(network: Network, initial: Value.Object, report: (String) -> Unit = { println(it) }): ChatSnapshot {
         var result = ChatList.parse(initial)
-        schema(initial).forEach { println(it) }
+        schema(initial).forEach { report(it) }
+        report(avatarSchema("LOGIN", initial))
         if (result.state != ChatFieldState.PRESENT) return result
         fun request(opcode: Int, body: Value.Object): Value.Object? {
             return try {
                 val reply = network.request(opcode, body, 10000).get(11, TimeUnit.SECONDS)
                 val data = reply.body as? Value.Object
                 if (reply.command != 1 || reply.opcode != opcode || data == null || data.fields.containsKey("error")) {
-                    println("CHAT_SYNC.$opcode.REJECTED")
+                    report("CHAT_SYNC.$opcode.REJECTED")
                     null
                 } else data
+            } catch (error: InterruptedException) {
+                throw error
             } catch (_: Exception) {
-                println("CHAT_SYNC.$opcode.FAILED")
+                report("CHAT_SYNC.$opcode.FAILED")
                 null
             }
         }
@@ -95,23 +142,25 @@ internal object ChatSync {
             val context = Value.Object(initial.fields.filterKeys { it == "profile" || it == "contacts" } + response.fields)
             val page = ChatList.parse(context)
             if (page.state != ChatFieldState.PRESENT) {
-                println("CHAT_PAGE.UNEXPECTED_SCHEMA")
+                report("CHAT_PAGE.UNEXPECTED_SCHEMA")
                 return result
             }
             val before = result.chats.size
             result = merge(result, page)
-            println("CHAT_PAGE received=${page.chats.size} new=${result.chats.size - before} skipped=${page.skipped}")
-            schema(response).forEach { println(it) }
-        } else println("CHAT_PAGE.SKIPPED_NO_MARKER")
+            report("CHAT_PAGE received=${page.chats.size} new=${result.chats.size - before} skipped=${page.skipped}")
+            schema(response).forEach { report(it) }
+            report(avatarSchema("PAGE", response))
+        } else report("CHAT_PAGE.SKIPPED_NO_MARKER")
         val peers = missingPeers(result)
-        println("CHAT_NAMES missing=${result.chats.count { it.kind == ChatKind.DIALOG && it.title == null }} eligible=${peers.size}")
+        report("CHAT_NAMES missing=${result.chats.count { it.kind == ChatKind.DIALOG && it.title == null }} eligible=${peers.size}")
         if (peers.isNotEmpty()) {
             val body = Value.Object(mapOf("contactIds" to Value.Array(peers.map { Value.Integer(it) })))
             val response = request(CONTACTS, body) ?: return result
             result = enrich(result, response, peers)
-            println("CHAT_NAMES remaining=${result.chats.count { it.kind == ChatKind.DIALOG && it.title == null }}")
+            report(avatarSchema("CONTACTS", response))
+            report("CHAT_NAMES remaining=${result.chats.count { it.kind == ChatKind.DIALOG && it.title == null }}")
         }
-        println("CHAT_UNREAD known=${result.chats.count { it.unread != null }} total=${result.chats.size}")
+        report("CHAT_UNREAD known=${result.chats.count { it.unread != null }} total=${result.chats.size}")
         return result
     }
 }

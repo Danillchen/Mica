@@ -12,7 +12,12 @@ internal data class ChatSummary(
     val kind: ChatKind,
     val unread: BigInteger?,
     val lastEventTime: BigInteger?,
-    val peerId: BigInteger? = null
+    val peerId: BigInteger? = null,
+    val lastMessagePreview: String? = null,
+    val lastMessageTime: Long? = null,
+    val isSelf: Boolean = false,
+    val avatarUrl: String? = null,
+    val lastMessageId: BigInteger? = null
 )
 
 internal class ChatSnapshot(
@@ -26,6 +31,10 @@ internal object ChatList {
     private fun Value?.integer(): BigInteger? = (this as? Value.Integer)?.value
     private fun Value?.text(): String? = (this as? Value.Text)?.value?.takeIf { it.isNotBlank() }
     private fun Value?.items(): List<Value> = (this as? Value.Array)?.values.orEmpty()
+
+    internal fun contactAvatar(contact: Value): String? =
+        contact.fields()["baseUrl"].text()
+            ?: contact.fields()["baseRawUrl"].text()
 
     internal fun contactName(contact: Value): String? = contact.fields()["names"].items()
         .mapNotNull { name ->
@@ -50,8 +59,10 @@ internal object ChatList {
             ?: return ChatSnapshot(ChatFieldState.INVALID, emptyList())
         val me = body.fields["profile"].fields()["contact"].fields()["id"].integer()
         val contacts = mutableMapOf<BigInteger, String>()
+        val avatars = mutableMapOf<BigInteger, String>()
         for (contact in body.fields["contacts"].items()) {
             val id = contact.fields()["id"].integer() ?: continue
+            contactAvatar(contact)?.let { avatars.putIfAbsent(id, it) }
             val name = contactName(contact) ?: continue
             contacts.putIfAbsent(id, name)
         }
@@ -74,9 +85,30 @@ internal object ChatList {
             val self = kind == ChatKind.DIALOG && me != null &&
                 f["participants"].fields().keys == setOf(me.toString())
             val title = f["title"].text() ?: if (self) "Saved messages" else other?.let { contacts[it] }
+            val last = f["lastMessage"].fields()
+            val messageTime = last["time"].integer()
+                ?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }
+                ?.toLong()
+
+            val preview = when {
+                last["status"].text() == "REMOVED" ->
+                    "Сообщение удалено"
+                else -> last["text"].text()
+                    ?.take(240)
+                    ?.let(::safeTitle)
+                    ?.takeIf { it.isNotBlank() }
+                    ?: if (last["attaches"].items().isNotEmpty())
+                        "Вложение" else null
+            }
+
             chats[id] = ChatSummary(id, title, kind,
                 f["newMessages"].integer()?.takeIf { it.signum() >= 0 },
-                f["lastEventTime"].integer()?.takeIf { it.signum() >= 0 }, other)
+                f["lastEventTime"].integer()?.takeIf { it.signum() >= 0 },
+                other, preview, messageTime, self,
+                f["baseIconUrl"].text()
+                    ?: other?.let { avatars[it] }
+                    ?: f["baseRawIconUrl"].text(),
+                last["id"].chatNumericId())
         }
         return ChatSnapshot(ChatFieldState.PRESENT, chats.values.toList(), skipped)
     }

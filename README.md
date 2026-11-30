@@ -73,3 +73,7 @@ Stages 50–51 add a separate, offline Compose application. See [Android build a
 ### Android prototype checkpoint
 
 The Android app reuses Kolibri/JNI and the shared authorization and LOGIN code. It keeps credentials in an Android Keystore-backed store and loads the initial chat list after restoring a session. The project owner verified the complete session lifecycle in an experimental run. The published Android profile uses ANDROID. SMS delivery and end-to-end sign-in with that profile remain unresolved. See the Android build guide and offline checks. [Android guide](android/README.md)
+
+### Android chat list checkpoint
+
+The Android list loads an additional page when a pagination marker is available and resolves missing dialog names. It shows last-message previews, timestamps, unread counts when available, avatars with local caches, and persistent local pins with drag reordering and a context menu. The new-message handler updates known chats and filters duplicate or stale events. Live verification of list updates and unread counts is pending.

@@ -36,7 +36,7 @@ kotlin {
             'mica/network/KolibriNative.kt', 'mica/network/KolibriTransport.kt', 'mica/network/WireTransport.kt',
             'mica/network/Network.kt', 'mica/network/WebAuthorization.kt', 'mica/network/QrSession.kt',
             'mica/network/PhoneAuthorization.kt', 'mica/network/DeviceProfile.kt', 'mica/network/SessionLogin.kt',
-            'mica/network/ChatList.kt', 'mica/network/SessionTerminal.kt'
+            'mica/network/ChatList.kt', 'mica/network/ChatSync.kt', 'mica/network/SessionTerminal.kt'
     }
 }
 dependencies {
