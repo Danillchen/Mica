@@ -13,8 +13,13 @@ internal object MicaApplication {
     const val BUILD = 216
 }
 
-internal object MaxSessionProtocol {
-    const val VERSION = 10
+internal object MaxClientCompatibility {
+    const val WIRE_VERSION = 10
+
+    // This Mica profile opens sessionInit. Phone authorization rejected this pair.
+    // Change the advertised pair only once support for this implementation is established.
+    const val ADVERTISED_APP_VERSION = "0.2.16"
+    const val ADVERTISED_BUILD_NUMBER = 216
 }
 
 internal data class DeviceProfile(
@@ -30,8 +35,8 @@ internal data class DeviceProfile(
     val architecture: String? = null,
     private val fixedSessionId: Int? = null,
     private val deviceName: String = MicaApplication.NAME,
-    private val appVersion: String = MicaApplication.VERSION,
-    private val buildNumber: Int = MicaApplication.BUILD
+    private val appVersion: String = MaxClientCompatibility.ADVERTISED_APP_VERSION,
+    private val buildNumber: Int = MaxClientCompatibility.ADVERTISED_BUILD_NUMBER
 ) {
     init {
         require(screen.matches(Regex("(?:(?:ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi|[1-9][0-9]{1,3}dpi) [1-9][0-9]{1,3}dpi )?[1-9][0-9]{1,3}x[1-9][0-9]{1,3}")))
@@ -102,8 +107,8 @@ internal data class DeviceProfile(
                 architecture = optional("arch"),
                 fixedSessionId = if (localFixture) values.getProperty("clientSessionId").toInt() else null,
                 deviceName = if (localFixture) values.getProperty("deviceName") else MicaApplication.NAME,
-                appVersion = if (localFixture) values.getProperty("appVersion") else MicaApplication.VERSION,
-                buildNumber = if (localFixture) values.getProperty("buildNumber").toInt() else MicaApplication.BUILD
+                appVersion = if (localFixture) values.getProperty("appVersion") else MaxClientCompatibility.ADVERTISED_APP_VERSION,
+                buildNumber = if (localFixture) values.getProperty("buildNumber").toInt() else MaxClientCompatibility.ADVERTISED_BUILD_NUMBER
             )
         }
     }

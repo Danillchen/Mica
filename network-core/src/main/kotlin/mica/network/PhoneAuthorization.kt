@@ -9,7 +9,7 @@ internal class MaxMobileContract(
     private val profile: DeviceProfile = DeviceProfile()
 ) : SessionContract {
     private val webResponses = MaxWebContract(profile)
-    override val version = MaxSessionProtocol.VERSION
+    override val version = MaxClientCompatibility.WIRE_VERSION
     override val requestCommand = 0
     override val firstSequence = 1
     override val openOpcode = 6

@@ -60,7 +60,7 @@ internal object LocalAuthorization : AuthorizationContract {
 
 /** One fresh, locally generated identity per manually initiated trial. */
 internal class MaxWebContract(private val profile: DeviceProfile = DeviceProfile()) : SessionContract {
-    override val version = MaxSessionProtocol.VERSION
+    override val version = MaxClientCompatibility.WIRE_VERSION
     override val requestCommand = 0
     override val firstSequence = 1
     override val openOpcode = 6
