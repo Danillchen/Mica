@@ -1,7 +1,6 @@
 package mica.network
 
 import mica.protocol.Limits
-import mica.protocol.Problem
 import java.io.ByteArrayOutputStream
 import java.net.ProxySelector
 import java.net.http.HttpClient
@@ -15,48 +14,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLParameters
 
-enum class NetworkProblem { DNS, TCP, TRANSPORT, TLS, WEBSOCKET, APPLICATION_REJECTED, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
-enum class SessionReplyKind { NOT_FOUND, SERVER_ERROR, ERROR_IN_SUCCESS, AMBIGUOUS_ERROR_FIELD }
-enum class SessionErrorCode { FAIL_LOGIN_TOKEN, APP_ID_REQUIRED }
-data class SessionReplyDetail(
-    val kind: SessionReplyKind,
-    val code: SessionErrorCode?,
-    val shape: String,
-    internal val terminalCode: String?,
-    internal val command: Int,
-    internal val opcode: Int,
-    internal val messageDescription: String,
-    internal val additionalFields: List<String>
-) {
-    internal fun terminalSummary(): String {
-        val description = when (kind) {
-            SessionReplyKind.NOT_FOUND -> "Server returned not found for sessionInit."
-            SessionReplyKind.SERVER_ERROR -> "Server returned an error for sessionInit."
-            SessionReplyKind.ERROR_IN_SUCCESS -> "Success response carried an error field."
-            SessionReplyKind.AMBIGUOUS_ERROR_FIELD -> "Success response carried an empty or ambiguous error field."
-        }
-        return "cmd=$command opcode=$opcode code=${terminalCode ?: code?.name ?: "unavailable"} " +
-            "message=$messageDescription additionalFields=${additionalFields.size} result=${kind.name}. $description"
-    }
-
-    fun summary(): String = listOfNotNull(kind.name, code?.name, shape).joinToString(" ")
-    override fun toString(): String = summary()
-}
-class NetworkFailure(val problem: NetworkProblem, val httpStatus: Int? = null, val sessionReply: SessionReplyDetail? = null) : IllegalStateException(problem.name)
-
-interface TransportListener {
-    fun binary(bytes: ByteArray)
-    fun text(value: String)
-    fun failed(problem: NetworkProblem)
-}
-
-interface WireTransport : AutoCloseable {
-    fun connect(listener: TransportListener)
-    fun send(bytes: ByteArray): CompletableFuture<Unit>
-    fun ping(): CompletableFuture<Unit>
-    fun abort(problem: NetworkProblem)
-}
-
 private fun category(error: Throwable): NetworkProblem {
     val chain = generateSequence(error) { it.cause }.take(12).toList()
     return chain.filterIsInstance<NetworkFailure>().firstOrNull()?.problem ?: when {
@@ -69,11 +26,8 @@ private fun category(error: Throwable): NetworkProblem {
     }
 }
 
-internal fun category(problem: Problem) = when (problem) {
-    Problem.SIZE, Problem.DEPTH -> NetworkProblem.SIZE
-    Problem.COMPRESSION -> NetworkProblem.COMPRESSION
-    else -> NetworkProblem.FORMAT
-}
+fun Network(wire: LoopbackWss, log: mica.protocol.ProtocolLog = mica.protocol.ProtocolLog {}): Network =
+    Network(wire, log, LocalContract)
 
 class LoopbackWss(trust: SSLContext, port: Int, timeout: Long = 1500) :
     WireTransport by JdkWss(WssTarget.local(port, trust), timeout)

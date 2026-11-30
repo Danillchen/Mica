@@ -1,0 +1,67 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+def nativeRoot = providers.gradleProperty('micaJniDir').orElse(providers.environmentVariable('MICA_JNI_DIR'))
+android {
+    namespace 'mica.android'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    ndkVersion '27.0.12077973'
+    defaultConfig {
+        applicationId 'mica.android'
+        minSdk 26
+        targetSdk 36
+        versionCode 216
+        versionName '0.2.16'
+        testInstrumentationRunner 'mica.android.OfflineInstrumentation'
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+    }
+    sourceSets {
+        main.jniLibs.srcDirs = [nativeRoot.get()]
+    }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+kotlin {
+    jvmToolchain(17)
+    sourceSets.main.kotlin {
+        srcDir '../../protocol-core/src/main/kotlin'
+        srcDir '../../network-core/src/main/kotlin'
+        include 'mica/android/**', 'mica/protocol/**',
+            'mica/network/KolibriNative.kt', 'mica/network/KolibriTransport.kt', 'mica/network/WireTransport.kt',
+            'mica/network/Network.kt', 'mica/network/WebAuthorization.kt', 'mica/network/QrSession.kt',
+            'mica/network/PhoneAuthorization.kt', 'mica/network/DeviceProfile.kt', 'mica/network/SessionLogin.kt',
+            'mica/network/ChatList.kt', 'mica/network/SessionTerminal.kt'
+    }
+}
+dependencies {
+    implementation 'androidx.activity:activity-compose:1.10.1'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.9.1'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.1'
+    implementation 'androidx.compose.foundation:foundation:1.8.3'
+    implementation 'androidx.compose.ui:ui:1.8.3'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    implementation 'com.google.code.gson:gson:2.11.0'
+    implementation 'org.msgpack:msgpack-core:0.9.12'
+    testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.core:core-ktx:1.13.1'
+}
+tasks.register('verifyNativeInputs') {
+    inputs.files(['arm64-v8a', 'x86_64'].collect { new File(nativeRoot.get(), "${it}/libmica_kolibri.so") })
+    doLast {
+        inputs.files.each { file ->
+            if (!file.isFile() || file.length() < 4) throw new GradleException("Missing native library: $file")
+            file.withInputStream { input ->
+                if ((0..<4).collect { input.read() } != [127, 69, 76, 70]) {
+                    throw new GradleException("Invalid ELF header: $file")
+                }
+            }
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'verifyNativeInputs' }

@@ -9,8 +9,16 @@ import java.util.Properties
 
 internal object MicaApplication {
     const val NAME = "Mica"
-    const val VERSION = "0.2.16"
     const val BUILD = 216
+
+    var versionProvider: () -> String = { "26.42.0" }
+
+    val VERSION: String
+        get() = versionProvider()
+}
+
+fun setMaxVersionProvider(provider: () -> String) {
+    MicaApplication.versionProvider = provider
 }
 
 internal data class ClientVersion(val appVersion: String, val buildNumber: Int) {
@@ -79,7 +87,7 @@ internal data class DeviceProfile(
 
     companion object {
         fun installed(compatibility: ClientVersion = MaxClientCompatibility.SESSION_ONLY): DeviceProfile =
-            load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"), compatibility = compatibility)
+            load(java.nio.file.Paths.get(System.getProperty("user.home"), ".mica", "device-profile.properties"), compatibility = compatibility)
 
         fun load(file: Path, localFixture: Boolean = false,
                  compatibility: ClientVersion = MaxClientCompatibility.SESSION_ONLY): DeviceProfile {
@@ -88,14 +96,14 @@ internal data class DeviceProfile(
                 val profile = DeviceProfile()
                 val temporary = Files.createTempFile(file.toAbsolutePath().parent, "device-profile-", ".tmp")
                 try {
-                    Files.writeString(temporary, """
+                    Files.write(temporary, ("""
                         installationId=${profile.installationId}
                         instanceId=${profile.instanceId}
                         screen=${profile.screen}
                         language=${profile.language}
                         timezone=${profile.timezone}
                         deviceLocale=${profile.deviceLocale}
-                    """.trimIndent() + "\n")
+                    """.trimIndent() + "\n").toByteArray(Charsets.UTF_8))
                     try {
                         Files.move(temporary, file)
                     } catch (_: FileAlreadyExistsException) {

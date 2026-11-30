@@ -151,7 +151,7 @@ private fun runMobileOnce(confirmed: Boolean, kolibri: Boolean, restoreOnly: Boo
                 return 1
             }
             println(success)
-            ChatList.print(snapshot)
+            printChatList(snapshot)
             val health = ConnectionHealth.start(network)
             health.use { ChatHistory.open(network, snapshot, console, ownId) }
             return ConnectionHealth.exitStatus(network, health.result)

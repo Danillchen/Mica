@@ -232,3 +232,29 @@ Audit fixes: publish connection failure and state together; guarantee wire clean
 Initial unread counters are still unknown where the response has no count. Sending a read mark is locally tested, with live confirmation pending. The console token is currently plaintext, console input may need Enter after an interruption, and file transfer is pending. Direct MAX access permission for independent clients is unconfirmed. No Android functionality or new product features were added in this audit.
 
 Local checks passed: Gradle assemble/check for the active network and protocol modules (14 codec groups, 4,000 synthetic inputs), verifyPrototype for both earlier Kotlin prototypes, four tests in the adapted Rust crate, Windows release and loopback DLL builds, three series of 1,000 TLS/JNI round trips, and 1,000 native lifecycle checks. The unchanged upstream Rust reference crate was attempted offline but its dependency base64 was not cached. No account token was read or changed, and no request was made to MAX during testing.
+
+## Stages 50–51 — Android scaffold
+
+The separate android Gradle project builds a Russian Compose chat preview based on the supplied black-and-gold reference. It shares protocol-core and the JNI class with the console client. The APK includes arm64-v8a and x86_64. The repository exposes state through StateFlow, and the screen reflects demo startup and the actual offline state. The Android Keystore backend was exercised with synthetic data only. Live Android account transport and synchronization are pending.
+
+Gradle debug and instrumentation APK builds passed. Two JVM cases and the synthetic JNI/Keystore instrumented scenario passed on Android 16 emulator-5554. The installed app reported JNI_SMOKE_OK with no AndroidRuntime crash in the checked process. APK 16 KiB zip alignment passed. Both native ABIs were independently rebuilt through the provided script. Console assemble/check passed. No MAX requests, token access or GitHub publication occurred.
+
+## Stage 52 — Android authorization and session lifecycle
+
+Android shares Network/Exchange, the Kolibri adapter, PhoneAuthorization, LOGIN and ChatList parsing with the console. Android owns its installation UUIDs and encrypted session store. The foreground Activity drives the connection and cancels pending interaction when it stops; socket and storage operations run on IO. No saved credential opens the phone form. An authorized and restored session is required before showing the real chat list. Android history and sending are pending. No real MAX session was used in automation.
+
+Stage 52 verification: Android debug APK, JVM tests and emulator instrumentation passed. The synthetic flow covered phone, SMS, 2FA, LOGIN token replacement, reopening with session restoration, and local reset. Three authentication screens were captured before input. Console assemble/check passed. The Android profile has not been tested with a live MAX account.
+
+## Android network diagnostics
+
+Added MICA_NET for safe native connect stages, sessionInit and connection state, frame headers, phone/SMS/2FA phases and LOGIN result. Android and console use the same wire codec and authorization sequence. Their advertised profiles differ (ANDROID 0.2.16/216 versus DESKTOP 26.42.0/216). No profile change or live MAX retest was made.
+
+Android unit and emulator tests passed. The instrumented scenario checked successful synthetic authorization and restored LOGIN, an explicit version refusal, a malformed protocol frame and a TCP failure. No synthetic phone number, SMS code, password, tokens or message markers appeared in MICA_NET. The APK was installed on emulator-5554 with adb install -r. Console assemble/check passed.
+
+## Stage 52.4 — Android prototype checkpoint
+
+The owner reported a successful live experiment using Kolibri: SMS delivery, 2FA, token storage, initial chat list, incoming server events, heartbeat and restoration after closing the app. This experiment used a DESKTOP profile. With ANDROID, the start-auth request had returned a temporary token without observable SMS delivery. The cause is open.
+
+This checkpoint publishes the ANDROID profile and retains the existing version provider, profile version selection and build number. The Android prototype reuses the console protocol and authorization implementation, with Keystore-backed storage and foreground connection ownership. The offline test fixtures do not use a real account.
+
+Publication checks passed offline for the ANDROID configuration: debug and instrumentation APK builds, five Android JVM tests, and the full network-core and protocol-core Gradle checks. The instrumentation runner was built for this checkpoint, with its earlier emulator run recorded above.

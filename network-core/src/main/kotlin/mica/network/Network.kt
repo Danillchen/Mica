@@ -50,9 +50,9 @@ internal object LocalContract : SessionContract {
 class Network internal constructor(
     private val wire: WireTransport,
     log: ProtocolLog,
-    private val contract: SessionContract
+    private val contract: SessionContract,
+    private val diagnostic: (String) -> Unit = ::println
 ) : AutoCloseable {
-    constructor(wire: LoopbackWss, log: ProtocolLog = ProtocolLog {}) : this(wire, log, LocalContract)
     private val exchange = Exchange(log, contract.firstSequence)
     private data class Status(val state: ConnectionState, val failure: NetworkProblem? = null)
     private val initial = Status(ConnectionState.NEW)
@@ -70,6 +70,7 @@ class Network internal constructor(
 
     fun start() {
         check(stateRef.compareAndSet(initial, connecting))
+        trace("STATE CONNECTING")
         try {
             wire.connect(object : TransportListener {
                 override fun binary(bytes: ByteArray) = receive {
@@ -80,9 +81,12 @@ class Network internal constructor(
                 override fun failed(problem: NetworkProblem) { stop(problem) }
             })
             transportEstablished = true
+            trace("SESSION_INIT START")
             val opened = transmit(contract.openOpcode, contract.openingBody(), 10_000).get(11, TimeUnit.SECONDS)
             if (!contract.isOpenReply(opened)) throw NetworkFailure(NetworkProblem.FORMAT)
             check(stateRef.compareAndSet(connecting, Status(ConnectionState.OPEN)))
+            trace("SESSION_INIT OK")
+            trace("STATE OPEN")
         } catch (error: Exception) {
             val underlying = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
             val transportError = underlying.filterIsInstance<NetworkFailure>().firstOrNull()
@@ -97,7 +101,7 @@ class Network internal constructor(
     }
 
     fun request(opcode: Int, body: Value = Value.Nil, timeoutMs: Long = 1500): CompletableFuture<Packet> {
-        if (state != ConnectionState.OPEN) return CompletableFuture.failedFuture(NetworkFailure(failure ?: NetworkProblem.CLOSED))
+        if (state != ConnectionState.OPEN) return failedRequest(NetworkFailure(failure ?: NetworkProblem.CLOSED))
         return transmit(opcode, body, timeoutMs)
     }
 
@@ -106,11 +110,12 @@ class Network internal constructor(
 
     private fun transmit(opcode: Int, body: Value, timeoutMs: Long): CompletableFuture<Packet> {
         val ticket = exchange.begin(contract.version, contract.requestCommand, opcode, body, timeoutMs)
+        trace("TX opcode=$opcode cmd=${ticket.packet.command} seq=${ticket.packet.sequence}")
         val sending = try {
             wire.send(PacketCodec.encode(ticket.packet))
         } catch (error: Exception) {
             ticket.response.cancel(false)
-            return CompletableFuture.failedFuture(error)
+            return failedRequest(error)
         }
         val result = CompletableFuture<Packet>()
         ticket.response.whenComplete { reply, error ->
@@ -134,20 +139,22 @@ class Network internal constructor(
         if (state in setOf(ConnectionState.CLOSED, ConnectionState.FAILED)) return
         try {
             val packet = decode()
-            println("KOTLIN.DECODE.OK opcode=${packet.opcode} cmd=${packet.command} seq=${packet.sequence}")
+            trace("RX opcode=${packet.opcode} cmd=${packet.command} seq=${packet.sequence}")
             if (packet.version != contract.version) throw NetworkFailure(NetworkProblem.FORMAT)
             val result = contract.dispatch(packet, exchange)
-            println("KOTLIN.DISPATCH.$result")
+            trace("KOTLIN.DISPATCH.$result")
             if (result == ExchangeResult.CAPACITY) throw NetworkFailure(NetworkProblem.CAPACITY)
             if (result == ExchangeResult.WRONG_OPCODE) throw NetworkFailure(NetworkProblem.FORMAT)
         } catch (error: PacketException) {
-            println("KOTLIN.CODEC.ERROR ${error.problem}")
+            trace("PROTOCOL DECODE_ERROR ${error.problem}")
             stop(category(error.problem))
         } catch (error: NetworkFailure) {
-            println("KOTLIN.NETWORK.ERROR ${error.problem}")
+            trace("PROTOCOL DISPATCH_ERROR ${error.problem}")
             stop(error.problem)
         }
     }
+
+    private fun trace(message: String) { runCatching { diagnostic(message) } }
 
     private fun stop(problem: NetworkProblem) {
         val previous = stateRef.getAndUpdate {
@@ -155,6 +162,7 @@ class Network internal constructor(
             else Status(ConnectionState.FAILED, problem)
         }
         if (previous.state == ConnectionState.CLOSED || previous.state == ConnectionState.FAILED) return
+        trace("STATE FAILED category=$problem")
         try {
             exchange.close()
         } finally {
@@ -164,6 +172,7 @@ class Network internal constructor(
 
     override fun close() {
         if (stateRef.getAndUpdate { it.copy(state = ConnectionState.CLOSED) }.state == ConnectionState.CLOSED) return
+        trace("STATE CLOSED")
         try {
             exchange.close()
         } finally {

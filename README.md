@@ -65,3 +65,11 @@ The initial unread count may be unknown. The outgoing read request has only been
 ## Third-party components
 
 The Kolibri adaptation is based on revision `7ffa90e69204f6e07a38b0927ab62bf41b47bbe0`. The vendored source retains its [MIT](third-party/kolibri/LICENSE-MIT) and [Apache-2.0](third-party/kolibri/LICENSE-APACHE) license texts. Gradle module documentation identifies upstream JVM dependencies, and [Cargo.lock](third-party/kolibri/Cargo.lock) records Rust dependency versions. The public trust anchor and its source are documented in [PROJECT_STATUS.md](PROJECT_STATUS.md).
+
+## Android preview
+
+Stages 50–51 add a separate, offline Compose application. See [Android build and architecture](android/README.md) for local tooling, emulator checks and current limitations.
+
+### Android prototype checkpoint
+
+The Android app reuses Kolibri/JNI and the shared authorization and LOGIN code. It keeps credentials in an Android Keystore-backed store and loads the initial chat list after restoring a session. The project owner verified the complete session lifecycle in an experimental run. The published Android profile uses ANDROID. SMS delivery and end-to-end sign-in with that profile remain unresolved. See the Android build guide and offline checks. [Android guide](android/README.md)

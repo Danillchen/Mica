@@ -51,25 +51,8 @@ internal object SessionStore {
     }
 
     fun restore(network: Network, token: String, onRestored: (Value.Object) -> Unit = {}): Boolean {
-        val reply = network.request(
-            19,
-            LocalContract.fields(
-                "token" to Value.Text(token),
-                "interactive" to Value.Bool(true),
-                "presenceSync" to Value.Integer((-1).toBigInteger())
-            ),
-            10000
-        ).get(11, TimeUnit.SECONDS)
-
-        val body = reply.body as? Value.Object ?: return false
-
-        if (reply.command != 1 ||
-            body.fields.containsKey("error") ||
-            body.fields.isEmpty()) return false
-
-        val renewed = (body.fields["token"] as? Value.Text)?.value
-
-        if (!renewed.isNullOrBlank() && renewed != token) {
+        val (body, renewed) = loginSession(network, token) ?: return false
+        if (renewed != null) {
             save(renewed)
             println("Session token renewed.")
         }

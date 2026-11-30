@@ -125,7 +125,7 @@ internal object ChatHistory {
                         }) { }
                     } finally { router.leave() }
                 } else router.leave()
-                if (network.state == ConnectionState.OPEN) ChatList.print(snapshot, state)
+                if (network.state == ConnectionState.OPEN) printChatList(snapshot, state)
             }
         }
         if (network.state != ConnectionState.OPEN) println("Connection closed; returning to session manager.")

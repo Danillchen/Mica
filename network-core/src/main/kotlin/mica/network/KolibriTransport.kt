@@ -9,16 +9,6 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-internal object KolibriNative {
-    init { System.loadLibrary("mica_kolibri") }
-    external fun create(): Long
-    external fun connect(id: Long): Int
-    external fun send(id: Long, frame: ByteArray): Int
-    external fun receive(id: Long): ByteArray?
-    external fun diagnostic(id: Long): String
-    external fun close(id: Long)
-}
-
 internal class KolibriTransport internal constructor(private val id: Long, private val start: (Long) -> Int = KolibriNative::connect) : WireTransport {
     companion object {
         fun network(confirmed: Boolean, report: (String) -> Unit = ::println): Network =
@@ -34,7 +24,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
             report("DLL.OK")
             if (id == 0L) throw NetworkFailure(NetworkProblem.CAPACITY)
             report("NATIVE_SESSION.OK")
-            return Network(KolibriTransport(id).also { it.report = report }, ProtocolLog {}, MaxMobileContract(selectedProfile))
+            return Network(KolibriTransport(id).also { it.report = report }, ProtocolLog {}, MaxMobileContract(selectedProfile), report)
         }
     }
 
@@ -68,6 +58,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
             close()
             throw NetworkFailure(problem)
         }
+        runCatching { report(KolibriNative.diagnostic(id)) }
         Thread({
             try {
                 while (!closed.get()) {
@@ -79,9 +70,9 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
     }
 
     override fun send(bytes: ByteArray): CompletableFuture<Unit> = synchronized(pending) {
-        if (closed.get()) return@synchronized CompletableFuture.failedFuture(NetworkFailure(NetworkProblem.CLOSED))
-        if (bytes.size !in Limits.HEADER..Limits.PACKET) return@synchronized CompletableFuture.failedFuture(NetworkFailure(NetworkProblem.SIZE))
-        if (pending.size >= Limits.PENDING) return@synchronized CompletableFuture.failedFuture(NetworkFailure(NetworkProblem.CAPACITY))
+        if (closed.get()) return@synchronized failedRequest(NetworkFailure(NetworkProblem.CLOSED))
+        if (bytes.size !in Limits.HEADER..Limits.PACKET) return@synchronized failedRequest(NetworkFailure(NetworkProblem.SIZE))
+        if (pending.size >= Limits.PENDING) return@synchronized failedRequest(NetworkFailure(NetworkProblem.CAPACITY))
         val task = CompletableFuture<Unit>()
         val write = QueuedWrite(bytes.copyOf(), task)
         pending.add(task)
@@ -110,7 +101,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
         fun clear() { frame.fill(0) }
     }
 
-    override fun ping() = CompletableFuture.failedFuture<Unit>(NetworkFailure(NetworkProblem.FORMAT))
+    override fun ping() = failedRequest<Unit>(NetworkFailure(NetworkProblem.FORMAT))
     override fun abort(problem: NetworkProblem) = finish(problem)
     override fun close() = finish(null)
 

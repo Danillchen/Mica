@@ -111,7 +111,17 @@ fun main(args: Array<String>) {
         check(agent.fields["appVersion"] == Value.Text(synthetic.appVersion))
         check(agent.fields["buildNumber"] == Value.Integer(synthetic.buildNumber.toBigInteger()))
         check(selected.installationId == edited.installationId && selected.instanceId == edited.instanceId)
-        check(MicaApplication.VERSION == "0.2.16" && MicaApplication.BUILD == 216)
+        check(MicaApplication.VERSION == "26.42.0" && MicaApplication.BUILD == 216)
+        val defaultProvider = MicaApplication.versionProvider
+        try {
+            var observedVersion = "90.0.1"
+            setMaxVersionProvider { observedVersion }
+            check(MicaApplication.VERSION == "90.0.1")
+            observedVersion = "90.0.2"
+            check(MicaApplication.VERSION == "90.0.2" && MicaApplication.BUILD == 216)
+        } finally {
+            setMaxVersionProvider(defaultProvider)
+        }
     } finally {
         Files.deleteIfExists(profilePath)
         Files.deleteIfExists(profileDirectory)
