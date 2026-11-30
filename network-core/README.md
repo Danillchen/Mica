@@ -63,3 +63,13 @@ After sessionInit, the interactive mobile CLI loads the token from the local ses
 The Windows session file is %USERPROFILE%\.mica\session.token. It is plaintext for this console milestone. The application relies on the account and directory permissions, with no application-level encryption or explicit ACL hardening. Local verification uses a synthetic token and isolated temporary home directory. The successful real trials reported by the project owner used DESKTOP, appVersion 26.42.0 and buildNumber 216. The release feed remains independent from the advertised protocol configuration.
 
 LOGIN may return a larger response. Kolibri passes the validated normalized frame to Network, which selects the normalized Kotlin decoder. See the protocol-core and native transport notes for limits. Chat listing, message history and message sending are still pending.
+
+## Chat console and reconnect (stage 49)
+
+LOGIN supplies the initial chat list and the current account ID. ChatSync requests at most one additional page with an event-time marker and resolves missing peer names in a bounded batch. ChatHistory reads a 20-message window, and ChatSenderNames resolves the senders in that window. The console supports selection, saved messages, messages in groups, live output, text sending after explicit confirmation, and a manual read mark. No chat history is persisted by these modules.
+
+Network and Exchange correlate a single request to its response. The event reader uses a bounded deduplication set and holds up to 64 events for the selected chat while history is loaded. A matching history entry suppresses a duplicate live display. Incoming events invalidate an unread count when the exact count is unknown. A separate heartbeat worker sends PING every 30 seconds while the chat interface is active.
+
+A retryable transport failure permits at most three reconnects. Every reconnect uses a fresh Network/Exchange and starts with saved-session LOGIN. An explicit LOGIN rejection stops the retry path and preserves the saved token. There is no automatic phone fallback or message replay. The console input remains blocking, so Enter may be needed after a disconnect. An unconfirmed send can already have reached MAX.
+
+For an eventual Android port, reuse protocol-core and the bounded transport/session contracts. Plan protected storage backed by Android Keystore, lifecycle-aware cancellation and reconnect, an observable chat model, and an explicit send confirmation policy. Keep JNI and UI lifecycle verification separate. Android work has not started.

@@ -222,3 +222,13 @@ Native receive allows 16 MiB wire frames and up to 32 MiB decompressed payload, 
 Next milestones: protected credential storage and explicit reset, then separate work on chat listing. Chat listing, history and sending messages are not implemented.
 
 Checkpoint audit passed: Gradle assemble and check, including the isolated LOGIN/replacement test, 14 protocol groups and 4,000 synthetic inputs. Cargo passed four Rust tests. The loopback JNI DLL completed three series of 1,000 measured binary round trips and 1,000 native session lifecycle checks. Logs emitted opcode, command, sequence and outcome metadata. No live user session was loaded or modified during the audit.
+
+## Stage 49 — audited chat and reconnect checkpoint
+
+Stages 43–48 added chat listing, one additional page, full names, Saved Messages detection, message history, explicitly confirmed text send, live events, chat switching, group sender names, read handling and PING/reconnect. The owner reported the main flows working on MAX. Stage 49 tested with loopback and synthetic account data only.
+
+Audit fixes: publish connection failure and state together; guarantee wire cleanup when exchange shutdown throws; skip cancelled Kolibri queued frames and wipe discarded buffers; cancel timed-out send waits; share numeric ID parsing and the LOGIN-to-console path; retain bounded incoming activity while chat history loads and suppress duplicates against the loaded history. Reconnect performs saved LOGIN on a new connection and never carries an outgoing message forward. Existing session-store tests were restored and all stage 43–48 checks are wired into verifyMobile.
+
+Initial unread counters are still unknown where the response has no count. Sending a read mark is locally tested, with live confirmation pending. The console token is currently plaintext, console input may need Enter after an interruption, and file transfer is pending. Direct MAX access permission for independent clients is unconfirmed. No Android functionality or new product features were added in this audit.
+
+Local checks passed: Gradle assemble/check for the active network and protocol modules (14 codec groups, 4,000 synthetic inputs), verifyPrototype for both earlier Kotlin prototypes, four tests in the adapted Rust crate, Windows release and loopback DLL builds, three series of 1,000 TLS/JNI round trips, and 1,000 native lifecycle checks. The unchanged upstream Rust reference crate was attempted offline but its dependency base64 was not cached. No account token was read or changed, and no request was made to MAX during testing.

@@ -46,7 +46,7 @@ The native library is under the Cargo release output directory. See the [network
 
 ## Development status
 
-The Windows console client supports phone sign-in with two-factor authentication, a persistent session, and token renewal when a LOGIN reply returns a replacement. Real MAX trials reported by the project owner confirmed these operations with `DESKTOP`, `appVersion=26.42.0`, and `buildNumber=216`. Local checkpoint tests use synthetic data. Chat listing, message history, and message sending are pending. [Development history](PROJECT_STATUS.md)
+The Windows console supports phone sign-in with two-factor authentication, persistent LOGIN, token replacement, chat selection, one bounded additional chat page, history, text sending, live messages, and read-state handling. Reconnect creates a fresh connection and restores the saved session. The console asks for confirmation for each message and never replays it on reconnect. The project owner verified the main flows on MAX. The checkpoint audit uses synthetic data. [Development history](PROJECT_STATUS.md)
 
 ### Persistent session
 
@@ -54,7 +54,13 @@ The interactive Kolibri command is `mica.network.MainKt --mobile --kolibri --con
 
 After successful phone sign-in, Mica saves the token and issues LOGIN (opcode 19). Later runs attempt LOGIN with the saved token first. If MAX returns a different nonblank token, Mica replaces the file. A rejected restoration retains the existing token and ends the run. Renewal happens during LOGIN, with no background refresh.
 
-The token is stored as plaintext in `%USERPROFILE%\.mica\session.token` as a temporary console-stage design. Treat it as a credential. The next session milestone is protected credential storage and explicit session reset, followed by separate work on chat listing.
+The token is stored as plaintext in `%USERPROFILE%\.mica\session.token` as a temporary console-stage design. Treat it as a credential. The next session milestone is protected credential storage and explicit session reset.
+
+### Chat console and limitations
+
+The interactive Kolibri command uses the saved session when available. Select a chat by number to display up to 20 recent messages. Enter text and confirm with YES to send. Enter /read to request a read mark, or press Enter to go back. Live messages and sender names are displayed in the local terminal. File transfer is pending.
+
+The initial unread count may be unknown. The outgoing read request has only been checked locally. After a disconnect, press Enter to unblock the console. Reconnect makes at most three attempts with delays of 2, 5, and 10 seconds. If a send is unconfirmed, inspect history before deciding whether to send it again. MAX permission for direct access by an independent client remains unconfirmed.
 
 ## Third-party components
 
