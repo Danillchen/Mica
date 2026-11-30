@@ -26,7 +26,7 @@ data class SessionReplyDetail(
     internal val command: Int,
     internal val opcode: Int,
     internal val messageDescription: String,
-    internal val additionalFields: Int
+    internal val additionalFields: List<String>
 ) {
     internal fun terminalSummary(): String {
         val description = when (kind) {
@@ -36,7 +36,7 @@ data class SessionReplyDetail(
             SessionReplyKind.AMBIGUOUS_ERROR_FIELD -> "Success response carried an empty or ambiguous error field."
         }
         return "cmd=$command opcode=$opcode code=${terminalCode ?: code?.name ?: "unavailable"} " +
-            "message=$messageDescription additionalFields=$additionalFields result=${kind.name}. $description"
+            "message=$messageDescription additionalFields=${additionalFields.size} result=${kind.name}. $description"
     }
 
     fun summary(): String = listOfNotNull(kind.name, code?.name, shape).joinToString(" ")

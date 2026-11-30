@@ -20,7 +20,12 @@ fun main(args: Array<String>) {
             println("APPLICATION." + error.problem.name)
             error.sessionReply?.let {
                 println("Session reply: " + it.summary())
-                terminal?.writer()?.println(it.terminalSummary())
+                if (terminal != null) {
+                    (listOf(it.terminalSummary()) + it.additionalFields).forEach { line ->
+                        line.chunked(60).forEach { chunk -> terminal.writer().println("DETAIL $chunk") }
+                        terminal.writer().println("DETAIL-END")
+                    }
+                }
                 terminal?.flush()
             }
         } finally {

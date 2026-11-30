@@ -113,14 +113,16 @@ fun main(args: Array<String>) {
         "SERVER_ERROR FAIL_LOGIN_TOKEN body=MAP error=ABSENT messagePresent=true")
     val unknown = rejected(3, LocalContract.fields("error" to Value.Text("profile.fields.missing"),
         "message" to Value.Text("private payload 123456"))).sessionReply!!
-    check("cmd=3 opcode=6 code=profile.fields.missing message=redacted additionalFields=0" in unknown.terminalSummary())
+    check("cmd=3 opcode=6 code=profile.fields.missing message=private payload [hidden] additionalFields=0" in unknown.terminalSummary())
     val safeMessage = rejected(3, LocalContract.fields("message" to Value.Text("Invalid payload"),
         "private-extra" to Value.Text("secret-marker"))).sessionReply!!
-    check("message=invalid payload additionalFields=1" in safeMessage.terminalSummary())
+    check("message=Invalid payload additionalFields=1" in safeMessage.terminalSummary())
     check("private-extra" !in safeMessage.terminalSummary() && "secret-marker" !in safeMessage.terminalSummary())
     check("profile.fields.missing" !in unknown.summary() && "123456" !in unknown.terminalSummary())
     check(rejected(3, LocalContract.fields("error" to Value.Text("https://example.com/secret")))
         .sessionReply?.terminalCode == null)
+    check(terminalText("missing osVersion\u001b token=secret-code") == "missing osVersion\\u001b [hidden]")
+    check(sessionExtra("field", Value.Text("deviceType")) == "field (Text) = deviceType")
     println("PASS sessionInit reply classification and disclosure allowlist")
     val directory = Path.of(args.single())
     val trust = loopbackTrust(directory.resolve("trust.p12"))
