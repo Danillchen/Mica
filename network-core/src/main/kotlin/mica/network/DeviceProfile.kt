@@ -34,7 +34,7 @@ internal data class DeviceProfile(
     private val buildNumber: Int = MicaApplication.BUILD
 ) {
     init {
-        require(screen.matches(Regex("[1-9][0-9]{1,3}x[1-9][0-9]{1,3}")))
+        require(screen.matches(Regex("(?:(?:ldpi|mdpi|tvdpi|hdpi|xhdpi|xxhdpi|xxxhdpi|[1-9][0-9]{1,3}dpi) [1-9][0-9]{1,3}dpi )?[1-9][0-9]{1,3}x[1-9][0-9]{1,3}")))
         require(listOf(language, deviceLocale).all { it.matches(Regex("[a-z]{2,3}(-[A-Z]{2})?")) })
         require((fixedSessionId ?: 1) > 0 && buildNumber > 0)
         require(runCatching { java.time.ZoneId.of(timezone) }.isSuccess)
