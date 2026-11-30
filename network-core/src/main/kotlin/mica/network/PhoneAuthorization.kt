@@ -4,25 +4,22 @@ import mica.protocol.Exchange
 import mica.protocol.ExchangeResult
 import mica.protocol.Packet
 import mica.protocol.Value
-import java.util.UUID
 import java.util.concurrent.ThreadLocalRandom
 
-internal class MaxMobileContract : SessionContract {
-    private val deviceId = UUID.randomUUID()
-    private val instanceId = UUID.randomUUID()
+internal class MaxMobileContract(private val profile: DeviceProfile = DeviceProfile()) : SessionContract {
     private val clientSessionId = ThreadLocalRandom.current().nextInt(1, Int.MAX_VALUE)
-    private val webResponses = MaxWebContract()
-    override val version = 10
+    private val webResponses = MaxWebContract(profile)
+    override val version = MaxSessionProtocol.VERSION
     override val requestCommand = 0
     override val firstSequence = 1
     override val openOpcode = 6
     override val authorization: AuthorizationContract get() = error("QR is unavailable on the mobile contract")
 
     override fun openingBody() = LocalContract.fields(
-        "deviceId" to Value.Text(deviceId.toString()),
-        "mt_instanceid" to Value.Text(instanceId.toString()),
+        "deviceId" to Value.Text(profile.installationId.toString()),
+        "mt_instanceid" to Value.Text(profile.instanceId.toString()),
         "clientSessionId" to Value.Integer(clientSessionId.toBigInteger()),
-        "userAgent" to LocalContract.fields("deviceName" to Value.Text("Mica"))
+        "userAgent" to profile.userAgent(web = false)
     )
 
     override fun isOpenReply(packet: Packet) = webResponses.isOpenReply(packet)

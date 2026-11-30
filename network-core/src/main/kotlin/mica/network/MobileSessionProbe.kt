@@ -7,7 +7,7 @@ fun main(args: Array<String>) {
     require(args.size == 2 && args[0] in setOf("kotlin", "kolibri") && args[1] == "--confirm-launch")
     val mobile = if (args[0] == "kotlin") MobileTls(MobileTarget.real(true)) else null
     val network = if (mobile == null) KolibriTransport.network(true)
-        else Network(mobile, ProtocolLog {}, MaxMobileContract())
+        else Network(mobile, ProtocolLog {}, MaxMobileContract(DeviceProfile.installed()))
     network.use {
         try {
             it.start()

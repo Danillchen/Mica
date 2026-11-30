@@ -18,8 +18,8 @@ import javax.net.ssl.SSLParameters
 enum class NetworkProblem { DNS, TCP, TRANSPORT, TLS, WEBSOCKET, APPLICATION_REJECTED, TIMEOUT, SIZE, FORMAT, COMPRESSION, CAPACITY, CLOSED }
 enum class SessionReplyKind { NOT_FOUND, SERVER_ERROR, ERROR_IN_SUCCESS, AMBIGUOUS_ERROR_FIELD }
 enum class SessionErrorCode { FAIL_LOGIN_TOKEN, APP_ID_REQUIRED }
-data class SessionReplyDetail(val kind: SessionReplyKind, val code: SessionErrorCode?) {
-    fun summary(): String = listOfNotNull(kind.name, code?.name).joinToString(" ")
+data class SessionReplyDetail(val kind: SessionReplyKind, val code: SessionErrorCode?, val shape: String) {
+    fun summary(): String = listOfNotNull(kind.name, code?.name, shape).joinToString(" ")
 }
 class NetworkFailure(val problem: NetworkProblem, val httpStatus: Int? = null, val sessionReply: SessionReplyDetail? = null) : IllegalStateException(problem.name)
 

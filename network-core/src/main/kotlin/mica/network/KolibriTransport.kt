@@ -22,6 +22,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
     companion object {
         fun network(confirmed: Boolean, report: (String) -> Unit = ::println): Network {
             require(confirmed)
+            val profile = DeviceProfile.installed()
             val id = try { KolibriNative.create() } catch (error: LinkageError) {
                 report("DLL_OR_JNI." + error.javaClass.simpleName)
                 throw NetworkFailure(NetworkProblem.TRANSPORT)
@@ -29,7 +30,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
             report("DLL.OK")
             if (id == 0L) throw NetworkFailure(NetworkProblem.CAPACITY)
             report("NATIVE_SESSION.OK")
-            return Network(KolibriTransport(id).also { it.report = report }, ProtocolLog {}, MaxMobileContract())
+            return Network(KolibriTransport(id).also { it.report = report }, ProtocolLog {}, MaxMobileContract(profile))
         }
     }
 

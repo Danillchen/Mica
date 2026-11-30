@@ -43,7 +43,7 @@ fun main(args: Array<String>) {
             is Launch.Real -> {
                 println(FirstRealLogin.permissionNotice)
                 Network(JdkWss(FirstRealLogin.target(FirstRealLogin.endpoint, launch.launchConfirmed), 10_000),
-                    log, MaxWebContract())
+                    log, MaxWebContract(DeviceProfile.installed()))
             }
         }
         QrSession(network, if (launch is Launch.Real) 60_000 else 5000).use { session ->
@@ -97,7 +97,7 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
     println(FirstRealLogin.permissionNotice)
     val wire = if (kolibri) null else MobileTls(MobileTarget.real(confirmed))
     val network = if (wire == null) KolibriTransport.network(confirmed)
-        else Network(wire, ProtocolLog { println(it) }, MaxMobileContract())
+        else Network(wire, ProtocolLog { println(it) }, MaxMobileContract(DeviceProfile.installed()))
     val hook = Thread({ network.close() }, "mica-mobile-cancel")
     val runtime = Runtime.getRuntime()
     runtime.addShutdownHook(hook)

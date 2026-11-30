@@ -70,6 +70,25 @@ private fun expect(problem: NetworkProblem, action: () -> Unit) {
 }
 
 fun main(args: Array<String>) {
+    val profileDirectory = Files.createTempDirectory("mica-profile-test")
+    val profilePath = profileDirectory.resolve("device-profile.properties")
+    try {
+        val first = DeviceProfile.load(profilePath)
+        val second = DeviceProfile.load(profilePath)
+        check(first == second)
+        Files.writeString(profilePath, Files.readString(profilePath).replace("1280x720", "1920x1080"))
+        val edited = DeviceProfile.load(profilePath)
+        check(edited.screen == "1920x1080" && edited.installationId == first.installationId)
+        val request = MaxMobileContract(edited).openingBody()
+        check(request.fields.keys == setOf("deviceId", "mt_instanceid", "clientSessionId", "userAgent"))
+        check(request.fields["userAgent"] == LocalContract.fields("deviceName" to Value.Text("Mica")))
+        check(MaxWebContract(edited).openingBody().fields["deviceId"] == request.fields["deviceId"])
+        val packet = Packet(10, 0, 1, 6, request)
+        check(PacketCodec.decode(PacketCodec.encode(packet)) == packet)
+    } finally {
+        Files.deleteIfExists(profilePath)
+        Files.deleteIfExists(profileDirectory)
+    }
     val contract = MaxMobileContract()
     fun reply(command: Int, body: Value) = Packet(10, command, 1, 6, body)
     fun rejected(command: Int, body: Value): NetworkFailure {
@@ -77,12 +96,12 @@ fun main(args: Array<String>) {
     }
     check(contract.isOpenReply(reply(1, LocalContract.fields())))
     check(rejected(2, Value.Nil).sessionReply?.kind == SessionReplyKind.NOT_FOUND)
-    check(rejected(3, LocalContract.fields("error" to Value.Text("opaque-private-marker"))).sessionReply?.summary() == "SERVER_ERROR")
+    check(rejected(3, LocalContract.fields("error" to Value.Text("opaque-private-marker"))).sessionReply?.summary() == "SERVER_ERROR body=MAP error=TEXT messagePresent=false")
     check(rejected(1, LocalContract.fields("error" to Value.Nil)).problem == NetworkProblem.FORMAT)
     check(rejected(1, LocalContract.fields("error" to Value.Text("APP_ID_REQUIRED"))).sessionReply?.summary() ==
-        "ERROR_IN_SUCCESS APP_ID_REQUIRED")
+        "ERROR_IN_SUCCESS APP_ID_REQUIRED body=MAP error=SYMBOLIC messagePresent=false")
     check(rejected(3, LocalContract.fields("message" to Value.Text("FAIL_LOGIN_TOKEN"))).sessionReply?.summary() ==
-        "SERVER_ERROR FAIL_LOGIN_TOKEN")
+        "SERVER_ERROR FAIL_LOGIN_TOKEN body=MAP error=ABSENT messagePresent=true")
     println("PASS sessionInit reply classification and disclosure allowlist")
     val directory = Path.of(args.single())
     val trust = loopbackTrust(directory.resolve("trust.p12"))

@@ -2,7 +2,6 @@ package mica.network
 
 import mica.protocol.*
 import java.net.URI
-import java.util.UUID
 
 internal data class AuthRequest(val opcode: Int, val body: Value = Value.Nil)
 
@@ -60,16 +59,16 @@ internal object LocalAuthorization : AuthorizationContract {
 }
 
 /** One fresh, locally generated identity per manually initiated trial. */
-internal class MaxWebContract(private val deviceId: UUID = UUID.randomUUID()) : SessionContract {
-    override val version = 10
+internal class MaxWebContract(private val profile: DeviceProfile = DeviceProfile()) : SessionContract {
+    override val version = MaxSessionProtocol.VERSION
     override val requestCommand = 0
     override val firstSequence = 1
     override val openOpcode = 6
     override val authorization = MaxWebAuthorization
 
     override fun openingBody() = fields(
-        "deviceId" to Value.Text(deviceId.toString()),
-        "userAgent" to fields("deviceType" to Value.Text("WEB"), "deviceName" to Value.Text("Mica"))
+        "deviceId" to Value.Text(profile.installationId.toString()),
+        "userAgent" to profile.userAgent(web = true)
     )
 
     override fun isOpenReply(packet: Packet): Boolean {
@@ -96,7 +95,18 @@ internal class MaxWebContract(private val deviceId: UUID = UUID.randomUUID()) : 
         }
         val problem = if (kind == SessionReplyKind.AMBIGUOUS_ERROR_FIELD) NetworkProblem.FORMAT
             else NetworkProblem.APPLICATION_REJECTED
-        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code))
+        val errorShape = when (error) {
+            null -> "ABSENT"
+            Value.Nil -> "NIL"
+            is Value.Text -> if (error.value.matches(Regex("[A-Z][A-Z0-9_]{1,63}"))) "SYMBOLIC" else "TEXT"
+            is Value.Integer -> "INTEGER"
+            is Value.Object -> "MAP"
+            is Value.Array -> "ARRAY"
+            else -> "OTHER"
+        }
+        val bodyShape = if (fields == null) "NON_MAP" else "MAP"
+        val shape = "body=$bodyShape error=$errorShape messagePresent=${fields?.containsKey("message") == true}"
+        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code, shape))
     }
 
     override fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult = when (packet.command) {
