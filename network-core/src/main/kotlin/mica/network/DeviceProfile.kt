@@ -15,6 +15,7 @@ internal object MicaApplication {
 
 internal object MaxClientCompatibility {
     const val WIRE_VERSION = 10
+    val CONFIRMED_PHONE_VERSION: String? = null
 
     // This Mica profile opens sessionInit. Phone authorization rejected this pair.
     // Change the advertised pair only once support for this implementation is established.

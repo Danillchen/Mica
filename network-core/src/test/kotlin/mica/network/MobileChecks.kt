@@ -70,6 +70,7 @@ private fun expect(problem: NetworkProblem, action: () -> Unit) {
 }
 
 fun main(args: Array<String>) {
+    checkVersionProvider()
     val fixturePath = Path.of("device-profile.loopback.properties")
     check(runCatching { DeviceProfile.load(fixturePath) }.isFailure)
     val fixtureProfile = DeviceProfile.load(fixturePath, localFixture = true)
@@ -287,4 +288,40 @@ private fun compareKolibriSessionInit(profile: DeviceProfile): Value.Object {
     check(referenceAgent == micaAgent)
     println("PASS Kolibri reference sessionInit full values and types")
     return Value.Object(referenceFields)
+}
+
+private fun checkVersionProvider() {
+    val directory = Files.createTempDirectory("mica-version-check")
+    val cache = directory.resolve("release.properties")
+    try {
+        val deb = MaxVersionProvider(cache) {
+            ("Package: max\nArchitecture: amd64\nVersion: 26.2.0\n\n" +
+                "Package: other\nArchitecture: amd64\nVersion: 99.0.0\n\n" +
+                "Package: max\nArchitecture: amd64\nVersion: 26.42.0\n").byteInputStream()
+        }
+        check(deb.check()?.version == "26.42.0")
+        val persisted = Files.readString(cache)
+        check("platform=DESKTOP" in persisted && "observedVersion=26.42.0" in persisted)
+        check("confirmedMicaVersion" !in persisted && "buildNumber" !in persisted)
+        val primary = "repodata/" + "a".repeat(64) + "-primary.xml.gz"
+        val compressed = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(compressed).use {
+            it.write("""<metadata><package><name>max</name><arch>x86_64</arch><version ver="26.41.1" rel="1"/></package></metadata>""".toByteArray())
+        }
+        val rpm = MaxVersionProvider(cache) { uri ->
+            when {
+                uri.path.endsWith("/Packages") -> throw java.io.IOException("fixture fallback")
+                uri.path.endsWith("/repomd.xml") ->
+                    """<repomd><data type="primary"><location href="$primary"/></data></repomd>""".byteInputStream()
+                uri.path.endsWith(primary) -> compressed.toByteArray().inputStream()
+                else -> error("Unexpected test destination")
+            }
+        }
+        check(rpm.check()?.version == "26.41.1")
+        check("observedVersion=26.41.1" in Files.readString(cache))
+        println("PASS release metadata DEB, RPM fallback and independent cache")
+    } finally {
+        Files.deleteIfExists(cache)
+        Files.deleteIfExists(directory)
+    }
 }

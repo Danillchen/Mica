@@ -106,6 +106,13 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         network.start()
         println("TCP and TLS established; application session opened.")
         stage = "phone authorization"
+        val versionProvider = MaxVersionProvider.installed()
+        fun reportRelease() {
+            val release = runCatching { versionProvider.check() }.getOrNull()
+            println(if (release == null) "MAX Desktop release metadata unavailable."
+                else "MAX Desktop release: ${release.version}. Mica phone compatibility is unconfirmed.")
+        }
+        reportRelease()
         var authorizationStep = "code request"
         val localPhone = System.getenv("MICA_LOCAL_PHONE")?.takeIf { it.matches(Regex("\\+[1-9][0-9]{6,14}")) }
         val flow = PhoneAuthorization { request ->
@@ -117,6 +124,10 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
                 val secrets = listOfNotNull(localPhone) + listOf("phone", "token", "verifyCode", "password", "trackId")
                     .mapNotNull { (input[it] as? mica.protocol.Value.Text)?.value }
                 writeTerminalDetails(phoneReplyDetails(reply, secrets))
+                val error = fields?.get("error")
+                val code = (error as? mica.protocol.Value.Text)
+                    ?: ((error as? mica.protocol.Value.Object)?.fields?.get("code") as? mica.protocol.Value.Text)
+                if (code?.value == "client.unsupported-version") reportRelease()
             }
             reply
         }
