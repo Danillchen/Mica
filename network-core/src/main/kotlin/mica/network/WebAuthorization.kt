@@ -73,10 +73,30 @@ internal class MaxWebContract(private val deviceId: UUID = UUID.randomUUID()) : 
     )
 
     override fun isOpenReply(packet: Packet): Boolean {
-        if (packet.command != SUCCESS || packet.objectBody().fields["error"] != null) {
-            throw NetworkFailure(NetworkProblem.APPLICATION_REJECTED)
+        val fields = (packet.body as? Value.Object)?.fields
+        val error = fields?.get("error")
+        val kind = when (packet.command) {
+            2 -> SessionReplyKind.NOT_FOUND
+            3 -> SessionReplyKind.SERVER_ERROR
+            SUCCESS -> when {
+                fields == null -> throw NetworkFailure(NetworkProblem.FORMAT)
+                error == null -> return true
+                error == Value.Nil || error == Value.Text("") || error == Value.Bool(false) ->
+                    SessionReplyKind.AMBIGUOUS_ERROR_FIELD
+                else -> SessionReplyKind.ERROR_IN_SUCCESS
+            }
+            else -> throw NetworkFailure(NetworkProblem.FORMAT)
         }
-        return true
+        // Never propagate arbitrary strings, numeric identifiers, or localized messages.
+        val code = when {
+            error == Value.Text("APP_ID_REQUIRED") -> SessionErrorCode.APP_ID_REQUIRED
+            error == Value.Text("FAIL_LOGIN_TOKEN") || fields?.get("message") == Value.Text("FAIL_LOGIN_TOKEN") ->
+                SessionErrorCode.FAIL_LOGIN_TOKEN
+            else -> null
+        }
+        val problem = if (kind == SessionReplyKind.AMBIGUOUS_ERROR_FIELD) NetworkProblem.FORMAT
+            else NetworkProblem.APPLICATION_REJECTED
+        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code))
     }
 
     override fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult = when (packet.command) {

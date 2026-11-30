@@ -57,6 +57,7 @@ fun main(args: Array<String>) {
                     if (network.transportEstablished) println("TLS and WSS established; application session failed.")
                     else if (error.problem == NetworkProblem.WEBSOCKET) println("TLS established; WebSocket upgrade rejected.")
                     println("Connection result: ${error.problem}")
+                    error.sessionReply?.let { println("Session reply: " + it.summary()) }
                     error.httpStatus?.let { println("WebSocket HTTP status: $it") }
                     throw error
                 }
@@ -129,6 +130,7 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
                 NetworkProblem.TIMEOUT
             } else NetworkProblem.TRANSPORT
         if (wire != null) println("Transport status: TCP=${wire.tcpEstablished}; TLS=${wire.tlsEstablished}")
+        cause.filterIsInstance<NetworkFailure>().firstOrNull()?.sessionReply?.let { println("Session reply: " + it.summary()) }
         println("Stopped at $stage: $failure")
         1
     } finally {

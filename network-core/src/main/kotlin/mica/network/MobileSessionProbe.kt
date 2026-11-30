@@ -14,6 +14,7 @@ fun main(args: Array<String>) {
             println("APPLICATION.OPEN")
         } catch (error: NetworkFailure) {
             println("APPLICATION." + error.problem.name)
+            error.sessionReply?.let { println("Session reply: " + it.summary()) }
         } finally {
             if (mobile != null) println("TCP=" + mobile.tcpEstablished + " TLS=" + mobile.tlsEstablished + " " + mobile.diagnostic)
         }

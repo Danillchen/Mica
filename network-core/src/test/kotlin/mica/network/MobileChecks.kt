@@ -70,6 +70,20 @@ private fun expect(problem: NetworkProblem, action: () -> Unit) {
 }
 
 fun main(args: Array<String>) {
+    val contract = MaxMobileContract()
+    fun reply(command: Int, body: Value) = Packet(10, command, 1, 6, body)
+    fun rejected(command: Int, body: Value): NetworkFailure {
+        return runCatching { contract.isOpenReply(reply(command, body)) }.exceptionOrNull() as NetworkFailure
+    }
+    check(contract.isOpenReply(reply(1, LocalContract.fields())))
+    check(rejected(2, Value.Nil).sessionReply?.kind == SessionReplyKind.NOT_FOUND)
+    check(rejected(3, LocalContract.fields("error" to Value.Text("opaque-private-marker"))).sessionReply?.summary() == "SERVER_ERROR")
+    check(rejected(1, LocalContract.fields("error" to Value.Nil)).problem == NetworkProblem.FORMAT)
+    check(rejected(1, LocalContract.fields("error" to Value.Text("APP_ID_REQUIRED"))).sessionReply?.summary() ==
+        "ERROR_IN_SUCCESS APP_ID_REQUIRED")
+    check(rejected(3, LocalContract.fields("message" to Value.Text("FAIL_LOGIN_TOKEN"))).sessionReply?.summary() ==
+        "SERVER_ERROR FAIL_LOGIN_TOKEN")
+    println("PASS sessionInit reply classification and disclosure allowlist")
     val directory = Path.of(args.single())
     val trust = loopbackTrust(directory.resolve("trust.p12"))
     check(Launch.parse(arrayOf("--mobile")) == Launch.Mobile(false))

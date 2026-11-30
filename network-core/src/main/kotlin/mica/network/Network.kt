@@ -87,7 +87,7 @@ class Network internal constructor(
                 else -> NetworkProblem.TRANSPORT
             }
             stop(issue)
-            throw NetworkFailure(issue, transportError?.httpStatus)
+            throw transportError ?: NetworkFailure(issue)
         }
     }
 
