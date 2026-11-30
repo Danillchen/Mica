@@ -30,11 +30,15 @@ internal data class DeviceProfile(
         require(runCatching { java.time.ZoneId.of(timezone) }.isSuccess)
     }
 
-    fun userAgent(web: Boolean): Value.Object = if (web) {
-        LocalContract.fields("deviceType" to Value.Text("WEB"), "deviceName" to Value.Text(MicaApplication.NAME))
-    } else {
-        LocalContract.fields("deviceName" to Value.Text(MicaApplication.NAME))
-    }
+    fun userAgent(web: Boolean): Value.Object = Value.Object(buildMap {
+        put("deviceName", Value.Text(MicaApplication.NAME))
+        put("appVersion", Value.Text(MicaApplication.VERSION))
+        put("buildNumber", Value.Integer(MicaApplication.BUILD.toBigInteger()))
+        put("locale", Value.Text(language))
+        put("timezone", Value.Text(timezone))
+        put("screen", Value.Text(screen))
+        if (web) put("deviceType", Value.Text("WEB"))
+    })
 
     companion object {
         fun installed(): DeviceProfile = load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"))

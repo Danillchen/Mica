@@ -81,7 +81,11 @@ fun main(args: Array<String>) {
         check(edited.screen == "1920x1080" && edited.installationId == first.installationId)
         val request = MaxMobileContract(edited).openingBody()
         check(request.fields.keys == setOf("deviceId", "mt_instanceid", "clientSessionId", "userAgent"))
-        check(request.fields["userAgent"] == LocalContract.fields("deviceName" to Value.Text("Mica")))
+        check(request.fields["userAgent"] == LocalContract.fields(
+            "deviceName" to Value.Text("Mica"), "appVersion" to Value.Text("0.2.16"),
+            "buildNumber" to Value.Integer(216.toBigInteger()), "locale" to Value.Text("ru"),
+            "timezone" to Value.Text("UTC"), "screen" to Value.Text("1920x1080")
+        ))
         check(MaxWebContract(edited).openingBody().fields["deviceId"] == request.fields["deviceId"])
         val packet = Packet(10, 0, 1, 6, request)
         check(PacketCodec.decode(PacketCodec.encode(packet)) == packet)
@@ -102,6 +106,12 @@ fun main(args: Array<String>) {
         "ERROR_IN_SUCCESS APP_ID_REQUIRED body=MAP error=SYMBOLIC messagePresent=false")
     check(rejected(3, LocalContract.fields("message" to Value.Text("FAIL_LOGIN_TOKEN"))).sessionReply?.summary() ==
         "SERVER_ERROR FAIL_LOGIN_TOKEN body=MAP error=ABSENT messagePresent=true")
+    val unknown = rejected(3, LocalContract.fields("error" to Value.Text("profile.fields.missing"),
+        "message" to Value.Text("private payload 123456"))).sessionReply!!
+    check("profile.fields.missing" in unknown.terminalSummary())
+    check("profile.fields.missing" !in unknown.summary() && "123456" !in unknown.terminalSummary())
+    check(rejected(3, LocalContract.fields("error" to Value.Text("https://example.com/secret")))
+        .sessionReply?.terminalCode == null)
     println("PASS sessionInit reply classification and disclosure allowlist")
     val directory = Path.of(args.single())
     val trust = loopbackTrust(directory.resolve("trust.p12"))
@@ -115,7 +125,7 @@ fun main(args: Array<String>) {
         check(opening.opcode == 6 && opening.sequence == 1)
         val body = opening.body as Value.Object
         check(body.fields.keys == setOf("deviceId", "clientSessionId", "mt_instanceid", "userAgent"))
-        check(body.fields["userAgent"] == LocalContract.fields("deviceName" to Value.Text("Mica")))
+        check(body.fields["userAgent"] == DeviceProfile().userAgent(web = false))
         val response = PacketCodec.encode(opening.copy(command = 1, body = LocalContract.fields()))
         for (byte in response) {
             socket.outputStream.write(byte.toInt())

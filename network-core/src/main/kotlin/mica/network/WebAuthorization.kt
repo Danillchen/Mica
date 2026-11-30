@@ -106,7 +106,9 @@ internal class MaxWebContract(private val profile: DeviceProfile = DeviceProfile
         }
         val bodyShape = if (fields == null) "NON_MAP" else "MAP"
         val shape = "body=$bodyShape error=$errorShape messagePresent=${fields?.containsKey("message") == true}"
-        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code, shape))
+        val candidate = ((error as? Value.Text) ?: ((error as? Value.Object)?.fields?.get("code") as? Value.Text))?.value
+        val terminalCode = candidate?.takeIf { it.length <= 48 && SESSION_CODE_PATTERN.matches(it) }
+        throw NetworkFailure(problem, sessionReply = SessionReplyDetail(kind, code, shape, terminalCode))
     }
 
     override fun dispatch(packet: Packet, exchange: Exchange): ExchangeResult = when (packet.command) {
@@ -175,6 +177,8 @@ internal class AuthorizationDenied : IllegalStateException("Authentication denie
 internal class AdditionalFactor : IllegalStateException("Additional factor required")
 
 private const val SUCCESS = 1
+// Alphabetic words only. Reject free text, numbers, UUIDs, URLs and control characters.
+private val SESSION_CODE_PATTERN = Regex("[A-Za-z]{2,16}(?:[._-][A-Za-z]{2,16}){1,4}")
 private fun Packet.objectBody(): Value.Object =
     body as? Value.Object ?: throw NetworkFailure(NetworkProblem.FORMAT)
 private fun Value.Object.text(name: String): String =
