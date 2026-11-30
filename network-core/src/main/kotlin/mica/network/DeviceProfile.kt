@@ -17,6 +17,14 @@ internal object MaxSessionProtocol {
     const val VERSION = 10
 }
 
+internal data class JvmRuntime(val osVersion: String, val architecture: String) {
+    companion object {
+        fun current() = JvmRuntime(
+            System.getProperty("os.name") + " " + System.getProperty("os.version"),
+            System.getProperty("os.arch")
+        )
+    }
+}
 internal data class DeviceProfile(
     val installationId: UUID = UUID.randomUUID(),
     val instanceId: UUID = UUID.randomUUID(),
@@ -35,26 +43,23 @@ internal data class DeviceProfile(
         require(runCatching { java.time.ZoneId.of(timezone) }.isSuccess)
     }
 
-    fun userAgent(web: Boolean): Value.Object = Value.Object(buildMap {
+    fun userAgent(runtime: JvmRuntime? = null): Value.Object = Value.Object(buildMap {
         put("deviceName", Value.Text(MicaApplication.NAME))
         put("appVersion", Value.Text(MicaApplication.VERSION))
         put("buildNumber", Value.Integer(MicaApplication.BUILD.toBigInteger()))
         put("locale", Value.Text(language))
         put("timezone", Value.Text(timezone))
         put("screen", Value.Text(screen))
-        if (web) {
+        if (runtime == null) {
             put("deviceType", Value.Text("WEB"))
         } else {
             put("deviceLocale", Value.Text(deviceLocale))
-            put("osVersion", Value.Text(runtimeOsVersion()))
-            put("arch", Value.Text(System.getProperty("os.arch")))
+            put("osVersion", Value.Text(runtime.osVersion))
+            put("arch", Value.Text(runtime.architecture))
             mobileClientType?.let { put("deviceType", Value.Text(it)) }
             pushDeviceType?.let { put("pushDeviceType", Value.Text(it)) }
         }
     })
-
-    private fun runtimeOsVersion() =
-        listOf(System.getProperty("os.name"), System.getProperty("os.version")).joinToString(" ")
 
     companion object {
         fun installed(): DeviceProfile = load(Path.of(System.getProperty("user.home"), ".mica", "device-profile.properties"))

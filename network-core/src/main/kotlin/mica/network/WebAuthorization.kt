@@ -68,7 +68,7 @@ internal class MaxWebContract(private val profile: DeviceProfile = DeviceProfile
 
     override fun openingBody() = fields(
         "deviceId" to Value.Text(profile.installationId.toString()),
-        "userAgent" to profile.userAgent(web = true)
+        "userAgent" to profile.userAgent()
     )
 
     override fun isOpenReply(packet: Packet): Boolean {
