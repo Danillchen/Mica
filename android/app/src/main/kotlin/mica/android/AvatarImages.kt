@@ -164,6 +164,10 @@ internal object AvatarImages {
         }
     }
 
+    internal fun diskBytes(context: Context): Long = synchronized(lock) {
+        directory(context).listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+    }
+
     internal fun clear(context: Context) {
         synchronized(lock) {
             generation++
@@ -215,7 +219,7 @@ internal object AvatarImages {
                 return@withPermit null
             }
 
-            val bitmap = download(url)
+            val bitmap = try { download(url) } catch (_: OutOfMemoryError) { null }
 
             currentCoroutineContext().ensureActive()
 
@@ -278,7 +282,9 @@ internal object AvatarImages {
 
     private fun download(url: URL): Bitmap? {
         val connection = try {
-            url.openConnection() as HttpsURLConnection
+            val addresses = java.net.InetAddress.getAllByName(url.host)
+            if (addresses.isEmpty() || !addresses.all(::isPublicMediaAddress)) return null
+            url.openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         } catch (_: Exception) {
             return null
         }

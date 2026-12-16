@@ -1,4 +1,4 @@
-# Mica · network-core
+# Mimp · network-core
 
 Интегрированный консольный клиент для локального WSS. Модуль подключает `../protocol-core` как проект Gradle и использует его JAR, защищённый PacketCodec, Exchange и журнал метаданных. Исходники прежних прототипов и кодека не дублируются. Для TLS переиспользуются тестовые сертификаты из `websocket-prototype/build/test-tls`. Архитектура JDK WebSocket, проверка адреса и сертификата, ограниченная запись, ping/pong и отмена унаследованы из проверенного подхода WebSocket-прототипа. Адаптер JDK реализует WireTransport, а Network и QrSession работают поверх интерфейса.
 

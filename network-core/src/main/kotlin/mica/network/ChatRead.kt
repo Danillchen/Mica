@@ -6,7 +6,7 @@ import java.math.BigInteger
 import java.util.concurrent.TimeUnit
 
 internal object ChatRead {
-    private const val OPCODE = 50
+    internal const val OPCODE = 50
     private fun Value?.integer() = (this as? Value.Integer)?.value
     private fun Value?.fields() = (this as? Value.Object)?.fields.orEmpty()
     internal data class Mark(val unread: BigInteger, val mark: BigInteger)

@@ -94,7 +94,7 @@ fun main(args: Array<String>) {
         val request = MaxMobileContract(edited).openingBody()
         check(request.fields.keys == setOf("deviceId", "mt_instanceid", "clientSessionId", "userAgent"))
         check(request.fields["userAgent"] == LocalContract.fields(
-            "deviceName" to Value.Text("Mica"), "appVersion" to Value.Text(MaxClientCompatibility.ADVERTISED_APP_VERSION),
+            "deviceName" to Value.Text("Mimp"), "appVersion" to Value.Text(MaxClientCompatibility.ADVERTISED_APP_VERSION),
             "buildNumber" to Value.Integer(216.toBigInteger()), "locale" to Value.Text("ru"),
             "timezone" to Value.Text("UTC"), "screen" to Value.Text("1920x1080"),
             "deviceLocale" to Value.Text("ru"), "deviceType" to Value.Text("DESKTOP")

@@ -4,10 +4,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PreviewTests {
+    @Test fun installationUsesDesktopProfile() {
+        val device = java.util.UUID.randomUUID()
+        val instance = java.util.UUID.randomUUID()
+        val profile = installationProfile(device, instance)
+        val fields = profile.userAgent(web = false).fields
+        assertEquals(mica.protocol.Value.Text("DESKTOP"), fields["deviceType"])
+        assertEquals(mica.protocol.Value.Text("Mimp"), fields["deviceName"])
+        assertEquals(device, profile.installationId)
+        assertEquals(instance, profile.instanceId)
+    }
+
     @Test fun titleTracksState() {
         assertEquals("Подключение…", ChatScreen().connection.title)
         assertEquals("Нет соединения", Connection.Offline.title)
-        assertEquals("Mica", Connection.Ready.title)
+        assertEquals("Mimp", Connection.Ready.title)
+    }
+
+    @Test fun searchMatchesAllWordsInAnyOrderAndKeepsPinnedOrder() {
+        val chats = listOf(
+            Chat("7", "Семён Петров", "12:00", pinned = true),
+            Chat("2", "Пётр Семёнов", "11:50"),
+            Chat("3", "Петров", "11:40", preview = "Семён")
+        )
+        assertEquals(listOf("7", "2"), chats.matching(" ПЕТР   семён ").map(Chat::id))
+        assertEquals(listOf("7"), chats.matching("семен\u00a0петров").map(Chat::id))
+        assertEquals(emptyList<Chat>(), chats.matching("семён иванов"))
     }
 
     @Test fun searchIgnoresCaseAndKeepsLongNames() {

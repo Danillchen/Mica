@@ -1,8 +1,8 @@
-# Mica
+# Mimp
 
 Lightweight independent MAX messenger client.
 
-Mica is an experimental Kotlin/JVM console client. It uses a bounded MessagePack codec and an optional Rust/JNI transport adapted from Kolibri. The current development and test environment is Windows x64 with JDK 17.
+Mimp includes a Compose messenger and a Kotlin/JVM console client. The app uses the DESKTOP device profile. Keep it until the owner explicitly requests a change. The existing package ID and storage keys are retained for updates. It uses a bounded MessagePack codec and an optional Rust/JNI transport adapted from Kolibri. The current development and test environment is Windows x64 with JDK 17.
 
 ## Project layout
 
@@ -52,7 +52,7 @@ The Windows console supports phone sign-in with two-factor authentication, persi
 
 The interactive Kolibri command is `mica.network.MainKt --mobile --kolibri --confirm-launch`. Use the classpath in the network README and set `-Djava.library.path` to the directory containing the release DLL. Keep the same installation profile between runs.
 
-After successful phone sign-in, Mica saves the token and issues LOGIN (opcode 19). Later runs attempt LOGIN with the saved token first. If MAX returns a different nonblank token, Mica replaces the file. A rejected restoration retains the existing token and ends the run. Renewal happens during LOGIN, with no background refresh.
+After successful phone sign-in, Mimp saves the token and issues LOGIN (opcode 19). Later runs attempt LOGIN with the saved token first. If MAX returns a different nonblank token, Mimp replaces the file. A rejected restoration retains the existing token and ends the run. Renewal happens during LOGIN, with no background refresh.
 
 The token is stored as plaintext in `%USERPROFILE%\.mica\session.token` as a temporary console-stage design. Treat it as a credential. The next session milestone is protected credential storage and explicit session reset.
 
@@ -68,12 +68,4 @@ The Kolibri adaptation is based on revision `7ffa90e69204f6e07a38b0927ab62bf41b4
 
 ## Android preview
 
-Stages 50–51 add a separate, offline Compose application. See [Android build and architecture](android/README.md) for local tooling, emulator checks and current limitations.
-
-### Android prototype checkpoint
-
-The Android app reuses Kolibri/JNI and the shared authorization and LOGIN code. It keeps credentials in an Android Keystore-backed store and loads the initial chat list after restoring a session. The project owner verified the complete session lifecycle in an experimental run. The published Android profile uses ANDROID. SMS delivery and end-to-end sign-in with that profile remain unresolved. See the Android build guide and offline checks. [Android guide](android/README.md)
-
-### Android chat list checkpoint
-
-The Android list loads an additional page when a pagination marker is available and resolves missing dialog names. It shows last-message previews, timestamps, unread counts when available, avatars with local caches, and persistent local pins with drag reordering and a context menu. The new-message handler updates known chats and filters duplicate or stale events. Live verification of list updates and unread counts is pending.
+The Compose app supports conversations, message actions, attachments, local pins and chat search. See [Android build and architecture](android/README.md) for local tooling, emulator checks and current limitations.

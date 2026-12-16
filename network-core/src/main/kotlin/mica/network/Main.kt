@@ -101,7 +101,7 @@ private fun runMobile(confirmed: Boolean, kolibri: Boolean): Nothing {
         val status = runMobileOnce(confirmed, kolibri, retries > 0)
         if (status != ReconnectPolicy.RETRY) kotlin.system.exitProcess(status)
         if (retries >= ReconnectPolicy.MAX_RETRIES) {
-            println("RECONNECT.LIMIT; restart Mica manually.")
+            println("RECONNECT.LIMIT; restart ${MicaApplication.NAME} manually.")
             kotlin.system.exitProcess(1)
         }
         retries++
@@ -125,7 +125,7 @@ private fun runMobileOnce(confirmed: Boolean, kolibri: Boolean, restoreOnly: Boo
     val versionProvider = MaxVersionProvider.installed()
     val compatibility = MaxClientCompatibility.desktopPhoneVersion()
     ?: MaxClientCompatibility.SESSION_ONLY
-    println("Mica compatibility: appVersion=${compatibility.appVersion}; buildNumber=${compatibility.buildNumber}")
+    println("${MicaApplication.NAME} compatibility: appVersion=${compatibility.appVersion}; buildNumber=${compatibility.buildNumber}")
     val profile = DeviceProfile.installed(compatibility)
     val wire = if (kolibri) null else MobileTls(MobileTarget.real(confirmed))
     val network = if (wire == null) KolibriTransport.network(confirmed, profile = profile)

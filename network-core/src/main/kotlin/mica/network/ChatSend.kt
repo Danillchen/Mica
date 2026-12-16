@@ -9,22 +9,91 @@ import java.util.concurrent.TimeUnit
 internal enum class SendState { ACCEPTED, REJECTED, UNCONFIRMED }
 
 internal object ChatSend {
-    private const val OPCODE = 64
+    internal const val OPCODE = 64
     private const val MAX_BYTES = 4096
 
     internal fun validText(text: String): Boolean = text.isNotBlank() &&
         text.length <= MAX_BYTES && text.toByteArray(Charsets.UTF_8).size <= MAX_BYTES &&
-        text.none { Character.isISOControl(it) }
+        text.none { Character.isISOControl(it) && it != '\n' && it != '\t' }
 
-    internal fun requestBody(chatId: BigInteger, text: String, cid: Long): Value.Object {
-        require(validText(text) && cid < 0)
+    internal fun validContent(
+        text: String,
+        attachmentCount: Int
+    ): Boolean {
+
+        if (attachmentCount !in 0..10) return false
+
+        return if (attachmentCount == 0) {
+            validText(text)
+        } else {
+            text.isEmpty() || validText(text)
+        }
+    }
+
+    internal fun requestBody(
+        chatId: BigInteger,
+        text: String,
+        cid: Long,
+        attachments: List<Value.Object> = emptyList(),
+        replyId: BigInteger? = null,
+        marks: List<TextMark> = emptyList()
+    ): Value.Object {
+
+        require(
+            validContent(text, attachments.size) &&
+                cid < 0
+        )
+
+        require(attachments.all { attachment ->
+
+            val fields = attachment.fields
+
+            when (
+                (fields["_type"] as? Value.Text)?.value
+            ) {
+
+                "STICKER" -> {
+                    val id = (fields["stickerId"] as? Value.Integer)?.value
+                    attachments.size == 1 && text.isEmpty() && fields.size == 2 &&
+                        id != null && id.signum() > 0 && id.bitLength() <= 63
+                }
+
+                "PHOTO" -> {
+
+                    val token =
+                        (fields["photoToken"]
+                            as? Value.Text)?.value
+
+                    !token.isNullOrBlank() &&
+                        token.length <= 8192 &&
+                        token.none {
+                            Character.isISOControl(it)
+                        }
+                }
+
+                "FILE" -> {
+
+                    val id =
+                        (fields["fileId"]
+                            as? Value.Integer)?.value
+
+                    id != null &&
+                        id.signum() > 0 &&
+                        id.bitLength() <= 64
+                }
+
+                else -> false
+            }
+        })
         return Value.Object(mapOf(
             "chatId" to Value.Integer(chatId),
             "message" to Value.Object(mapOf(
                 "text" to Value.Text(text),
                 "cid" to Value.Integer(cid.toBigInteger()),
-                "elements" to Value.Array(emptyList()),
-                "attaches" to Value.Array(emptyList())
+                "elements" to MessageFeatures.elements(text, marks),
+                "attaches" to Value.Array(attachments)
+            ) + if (replyId == null) emptyMap() else mapOf(
+                "link" to LocalContract.fields("type" to Value.Text("REPLY"), "messageId" to Value.Integer(replyId))
             )),
             "notify" to Value.Bool(true)
         ))

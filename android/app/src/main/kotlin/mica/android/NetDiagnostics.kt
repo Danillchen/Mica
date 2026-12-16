@@ -7,8 +7,15 @@ import mica.protocol.Value
 internal object NetDiagnostics {
     const val TAG = "MICA_NET"
 
+    private val operational = Regex("\\b(?:FAILED|FAILURE|REJECT(?:ED)?|UNCONFIRMED)\\b")
+    private val sensitive = Regex(
+        "(?i)https?://|wss?://|\\b(?:token|password|phone|authorization|cookie|deviceId|instanceId|messageId|chatId)\\s*[:=]"
+    )
+
     fun write(event: String) {
-        Log.i(TAG, event)
+        if (event.length > 512 || event.any(Char::isISOControl) || sensitive.containsMatchIn(event)) return
+        if (operational.containsMatchIn(event)) Log.i(TAG, event)
+        else if (Log.isLoggable(TAG, Log.DEBUG)) Log.d(TAG, event)
     }
 
     fun reply(stage: String, packet: Packet): String? {

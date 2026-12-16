@@ -111,18 +111,43 @@ internal class ChatListEvents(
 
         if (!remember(chatId, messageId)) return chats
 
-        val text = (fields["text"] as? Value.Text)
-            ?.value
+        val content =
+            mica.network.MessageContentParser.parse(
+                fields = fields,
+                source = "CHAT_LIST"
+            )
+
+        val text = content.text
             ?.take(240)
             ?.let(ChatList::safeTitle)
             ?.takeIf { it.isNotBlank() }
 
         val hasAttachments =
-            (fields["attaches"] as? Value.Array)
-                ?.values?.isNotEmpty() == true
+            content.hasAttachments
 
-        val preview = text
-            ?: if (hasAttachments) "Вложение" else null
+        val preview = text ?: when {
+
+            content.attachments.any {
+                it is mica.network.ChatAttachment.File
+            } -> "Файл"
+
+            content.attachments.any {
+                it is mica.network.ChatAttachment.Photo
+            } -> "Фотография"
+
+            content.attachments.any {
+                it is mica.network.ChatAttachment.Video
+            } -> "Видео"
+
+            mica.network.MessageFeatures.parse(fields).sticker != null -> "Стикер"
+            hasAttachments -> "Вложение"
+
+            content.link?.kind ==
+                mica.network.MessageLinkKind.Forward ->
+                "Пересланное сообщение"
+
+            else -> null
+        }
 
         val sender = fields["sender"].chatNumericId()
 

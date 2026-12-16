@@ -14,12 +14,22 @@ import mica.network.*
 import mica.protocol.*
 
 class OfflineInstrumentation : Instrumentation() {
+    private var galleryMode: String? = null
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        galleryMode = arguments?.getString("gallery")
         start()
     }
 
     override fun onStart() {
+        when (galleryMode) {
+            "fixture" -> return GalleryScenario(this).run()
+            "message-actions" -> return MessageActionsScenario(this).run()
+            "reconnect" -> return ReconnectionScenario(this).run()
+            "security" -> return SecurityScenario(this).run()
+            "lookup" -> return GalleryScenario(this).lookupFavorite()
+        }
         var activity: Activity? = null
         val output = Bundle()
         var passed = false
@@ -44,6 +54,15 @@ class OfflineInstrumentation : Instrumentation() {
             enter("Код подтверждения", "123456", "Продолжить")
             capture("2fa", "Пароль двухфакторной защиты")
             enter("Пароль двухфакторной защиты", "synthetic-password", "Продолжить")
+            waitFor("Избранное")
+            capture("mimp", "Mimp")
+            val search = waitFor("Поиск по чатам", editable = true)
+            val query = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "нет совпадений")
+            }
+            check(search.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, query))
+            waitFor("Чаты не найдены")
+            click("Очистить поиск")
             waitFor("Избранное")
             check(operations.take(5) == listOf(6, 17, 18, 115, 19))
             check(storage.load()?.contentEquals("synthetic-renewed".encodeToByteArray()) == true)
@@ -96,7 +115,9 @@ class OfflineInstrumentation : Instrumentation() {
             val profile = installationProfile(isolatedContext).userAgent(web = false).fields
             check(profile["appVersion"] == Value.Text("90.0.1"))
             check(profile["buildNumber"] == Value.Integer(216.toBigInteger()))
-            check(profile["deviceType"] == Value.Text("ANDROID"))
+            check(profile["deviceType"] == Value.Text("DESKTOP"))
+            check(profile["deviceName"] == Value.Text("Mimp"))
+            check(targetContext.getString(R.string.app_name) == MicaApplication.NAME)
             NetDiagnostics.write("FIXTURE CACHED PROFILE OK")
         } finally {
             setMaxVersionProvider(previousProvider)

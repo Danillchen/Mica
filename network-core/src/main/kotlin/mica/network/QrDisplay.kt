@@ -43,7 +43,7 @@ internal class QrWindow : AutoCloseable {
         onEdt {
             val content = JLabel(ImageIcon(image))
             label = content
-            frame = JFrame("Mica · QR").apply {
+            frame = JFrame("${MicaApplication.NAME} · QR").apply {
                 defaultCloseOperation = WindowConstants.DO_NOTHING_ON_CLOSE
                 addWindowListener(object : WindowAdapter() {
                     override fun windowClosing(event: WindowEvent) {

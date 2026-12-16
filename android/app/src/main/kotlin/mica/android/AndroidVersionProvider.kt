@@ -47,7 +47,7 @@ internal class AndroidVersionProvider(context: Context) {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 4_000
             connection.readTimeout = 4_000
-            connection.setRequestProperty("User-Agent", "Mica-Release-Check")
+            connection.setRequestProperty("User-Agent", "Mimp-Release-Check")
             if (connection.responseCode != 200) return null
             return connection.inputStream.use { input ->
                 val body = java.io.ByteArrayOutputStream()

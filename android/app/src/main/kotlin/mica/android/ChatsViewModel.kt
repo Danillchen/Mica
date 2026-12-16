@@ -1,5 +1,9 @@
 package mica.android
 
+import mica.network.ChatAttachments
+import mica.network.ChatAttachment
+import mica.network.ChatFileDownload
+
 import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
@@ -12,6 +16,10 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,7 +28,8 @@ import mica.protocol.Value
 
 internal enum class Connection(val title: String) {
     Connecting("Подключение…"), Restoring("Восстановление…"), Syncing("Обновление…"),
-    Authorizing("Авторизация"), Reconnecting("Переподключение…"), Offline("Нет соединения"), Ready("Mica")
+    Authorizing("Авторизация"), AuthorizationRequired("Требуется авторизация"),
+    Reconnecting("Переподключение…"), Offline("Нет соединения"), Failed("Ошибка соединения"), Ready(MicaApplication.NAME)
 }
 
 internal enum class AuthForm { Phone, Code, Password }
@@ -35,14 +44,18 @@ internal data class Chat(
     val isSelf: Boolean = false,
     val messageTime: Long? = null,
     val lastMessageId: String? = null,
-    val unreadLowerBound: Boolean = false
+    val unreadLowerBound: Boolean = false,
+    val kind: ChatKind = ChatKind.UNKNOWN
 )
 internal data class ChatScreen(
     val connection: Connection = Connection.Connecting,
     val chats: List<Chat> = emptyList(),
     val form: AuthForm? = null,
     val error: String? = null,
-    val resetAvailable: Boolean = false
+    val resetAvailable: Boolean = false,
+    val hasSnapshot: Boolean = false,
+    val sessionEpoch: Long = 0L,
+    val retryable: Boolean = false
 )
 
 internal interface SessionVault {
@@ -62,10 +75,1045 @@ internal class ChatRepository(
 
     private val stateFlow = MutableStateFlow(ChatScreen())
     val state = stateFlow.asStateFlow()
+
+    private val reactionFlow = MutableSharedFlow<ReactionEvent>(extraBufferCapacity = 32)
+    val reactions = reactionFlow.asSharedFlow()
+    private val conversationEventsFlow =
+        MutableSharedFlow<ConversationEvent>(
+            extraBufferCapacity = 64
+        )
+
+    val conversationEvents =
+        conversationEventsFlow.asSharedFlow()
+
     private val owner = Mutex()
     private val waiting = AtomicReference<Prompt?>()
     @Volatile private var network: Network? = null
-    private var ownUserId: java.math.BigInteger? = null
+    @Volatile private var ownUserId: java.math.BigInteger? = null
+
+    private val fileResolveLock = Mutex()
+
+    private val uploadLock = Mutex()
+
+    private val uploadWaiters =
+        java.util.concurrent.ConcurrentHashMap<
+            Pair<Network, java.math.BigInteger>,
+            CompletableDeferred<Unit>
+        >()
+
+    private fun uploadReady(
+        active: Network,
+        packet: mica.protocol.Packet
+    ) {
+
+        val fileId =
+            ChatUpload.readyFileId(packet)
+                ?: return
+
+        uploadWaiters[
+            active to fileId
+        ]?.complete(Unit)
+    }
+
+    private suspend fun uploadRequest(
+        active: Network,
+        opcode: Int
+    ): mica.protocol.Packet =
+        runInterruptible(Dispatchers.IO) {
+
+            check(network === active)
+            check(
+                active.state ==
+                    ConnectionState.OPEN
+            )
+
+            val pending = active.request(
+                opcode,
+                ChatUpload.requestBody(),
+                10000
+            )
+
+            try {
+
+                pending.get(
+                    11,
+                    TimeUnit.SECONDS
+                )
+
+            } catch (error: Exception) {
+
+                pending.cancel(false)
+                reconnectOnTimeout(active, error)
+                throw error
+            }
+        }
+
+    suspend fun sendWithAttachments(
+        context: Context,
+        chat: Chat,
+        text: String,
+        attachments: List<OutgoingAttachment>,
+        onProgress: (Float, Boolean) -> Unit,
+        onSending: () -> Unit,
+        replyId: java.math.BigInteger? = null,
+        marks: List<TextMark> = emptyList()
+    ): MessageSendResult {
+        val active = network ?: throw java.io.IOException()
+        val account = ownUserId
+        fun checkConnection() {
+            if (network !== active || ownUserId != account ||
+                stateFlow.value.connection != Connection.Ready ||
+                active.state != ConnectionState.OPEN
+            ) throw java.io.IOException()
+        }
+
+        val total = attachments.sumOf {
+            requireNotNull(it.size).also { size ->
+                require(OutgoingAttachmentLimits.acceptsSize(it.type, size))
+            }
+        }
+        require(ChatSend.validContent(text, attachments.size) &&
+            attachments.size in 1..OutgoingAttachmentLimits.MAX_ATTACHMENTS &&
+            attachments.map { it.type }.distinct().size == 1 &&
+            total <= OutgoingAttachmentLimits.MAX_TOTAL_BYTES)
+
+        val uploaded = uploadLock.withLock {
+            checkConnection()
+            withUploadConnection(::checkConnection) {
+                var completed = 0L
+                attachments.map { attachment ->
+                    checkConnection()
+                    val offset = completed
+                    val progress: (Long, Long) -> Unit = { bytes, _ ->
+                        onProgress((offset + bytes).toFloat() / total, false)
+                    }
+                    val payload = when (attachment.type) {
+                        OutgoingAttachmentType.Photo -> {
+                            val target = checkNotNull(ChatUpload.photoTarget(
+                                uploadRequest(active, ChatUpload.PHOTO_OPCODE)
+                            ))
+                            val response = OutgoingAttachmentUploader.upload(
+                                context, attachment, target.url, setOf("iu.oneme.ru"), progress
+                            )
+                            ChatUpload.photoAttachment(
+                                OutgoingAttachmentUploader.photoToken(target.url, response.body)
+                            )
+                        }
+                        OutgoingAttachmentType.File -> {
+                            val target = checkNotNull(ChatUpload.fileTarget(
+                                uploadRequest(active, ChatUpload.FILE_OPCODE)
+                            ))
+                            val ready = CompletableDeferred<Unit>()
+                            val key = active to target.fileId
+                            check(uploadWaiters.putIfAbsent(key, ready) == null)
+                            try {
+                                OutgoingAttachmentUploader.upload(
+                                    context, attachment, target.url, setOf("fu2.oneme.ru"), progress
+                                )
+                                onProgress((offset + requireNotNull(attachment.size)).toFloat() / total, true)
+                                check(withTimeoutOrNull(60_000) { ready.await(); true } == true)
+                                ChatUpload.fileAttachment(target.fileId)
+                            } finally {
+                                uploadWaiters.remove(key, ready)
+                                ready.cancel()
+                            }
+                        }
+                    }
+                    completed += requireNotNull(attachment.size)
+                    payload
+                }
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        checkConnection()
+        return sendText(chat, text, uploaded, active, onSending, replyId, marks = marks)
+    }
+
+    suspend fun resolveFileDownload(
+        chat: Chat,
+        message: ConversationMessage,
+        attachment: ChatAttachment.File
+    ): ChatFileDownload.DownloadInfo? =
+        fileResolveLock.withLock {
+
+            if (message.removed) {
+                return@withLock null
+            }
+
+            val belongsToMessage =
+                message.attachments.any {
+                    it is ChatAttachment.File &&
+                        it.id == attachment.id
+                }
+
+            if (!belongsToMessage) {
+                return@withLock null
+            }
+
+            val chatId =
+                chat.id.toBigIntegerOrNull()
+                    ?: return@withLock null
+
+            val messageId =
+                message.id.toBigIntegerOrNull()
+                    ?.takeIf { it.signum() > 0 }
+                    ?: return@withLock null
+
+            val active = network
+                ?: return@withLock null
+
+            if (
+                stateFlow.value.connection !=
+                    Connection.Ready ||
+                active.state != ConnectionState.OPEN
+            ) {
+                return@withLock null
+            }
+
+            try {
+
+                runInterruptible(Dispatchers.IO) {
+
+                    if (
+                        network !== active ||
+                        active.state !=
+                            ConnectionState.OPEN
+                    ) {
+                        return@runInterruptible null
+                    }
+
+                    NetDiagnostics.write(
+                        "FILE_RESOLVE REQUEST"
+                    )
+
+                    val pending = active.request(
+                        ChatFileDownload.OPCODE,
+                        ChatFileDownload.requestBody(
+                            chatId = chatId,
+                            messageId = messageId,
+                            fileId = attachment.id
+                        ),
+                        10000
+                    )
+
+                    val reply = try {
+
+                        pending.get(
+                            11,
+                            TimeUnit.SECONDS
+                        )
+
+                    } catch (error: Exception) {
+
+                        pending.cancel(false)
+
+                        if (
+                            error is InterruptedException
+                        ) {
+                            Thread.currentThread()
+                                .interrupt()
+                        }
+
+                        throw error
+                    }
+
+                    if (network !== active) {
+                        return@runInterruptible null
+                    }
+
+                    val fields =
+                        (reply.body as? Value.Object)
+                            ?.fields.orEmpty()
+
+                    val knownFields = setOf(
+                        "url",
+                        "downloadUrl",
+                        "fileId",
+                        "name",
+                        "size",
+                        "expires",
+                        "expiresAt",
+                        "token",
+                        "error",
+                        "code",
+                        "message",
+                        "file"
+                    )
+
+                    val schema = fields.entries
+                        .sortedBy { it.key }
+                        .take(32)
+                        .joinToString(",") { entry ->
+
+                            val key =
+                                if (
+                                    entry.key in
+                                    knownFields
+                                ) {
+                                    entry.key
+                                } else {
+                                    "otherField"
+                                }
+
+                            val type =
+                                when (entry.value) {
+                                    is Value.Text ->
+                                        "Text"
+
+                                    is Value.Integer ->
+                                        "Integer"
+
+                                    is Value.Object ->
+                                        "Object"
+
+                                    is Value.Array ->
+                                        "Array"
+
+                                    is Value.Bool ->
+                                        "Bool"
+
+                                    Value.Nil ->
+                                        "Nil"
+
+                                    else ->
+                                        "Other"
+                                }
+
+                            "$key:$type"
+                        }
+
+                    NetDiagnostics.write(
+                        "FILE_RESOLVE_SCHEMA " +
+                            "opcode=${reply.opcode} " +
+                            "command=${reply.command} " +
+                            "fields=[$schema]"
+                    )
+
+                    val result =
+                        ChatFileDownload.result(reply)
+
+                    if (result == null) {
+
+                        NetDiagnostics.write(
+                            "FILE_RESOLVE UNCONFIRMED"
+                        )
+
+                        return@runInterruptible null
+                    }
+
+                    val host = runCatching {
+                        java.net.URI(result.url).host
+                            ?.lowercase(
+                                java.util.Locale.ROOT
+                            )
+                    }.getOrNull()
+
+                    if (
+                        host != null &&
+                        host.length <= 253 &&
+                        host.matches(
+                            Regex("[a-z0-9.-]+")
+                        )
+                    ) {
+
+                        NetDiagnostics.write(
+                            "FILE_RESOLVE_HOST host=$host"
+                        )
+                    }
+
+                    NetDiagnostics.write(
+                        "FILE_RESOLVE ACCEPTED"
+                    )
+
+                    result
+                }
+
+            } catch (error: CancellationException) {
+
+                throw error
+
+            } catch (_: Exception) {
+
+                NetDiagnostics.write(
+                    "FILE_RESOLVE FAILED"
+                )
+
+                null
+            }
+        }
+
+    private val readLock = Mutex()
+
+    private val unreadRevisions =
+        java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    private val unreadStateLock = Any()
+
+    private val observedReadMarks =
+        mutableMapOf<
+            Pair<String, java.math.BigInteger>,
+            Long
+        >()
+
+
+    private fun applyReadEvent(
+        event: ReadEvent
+    ) {
+        synchronized(unreadStateLock) {
+
+            val current = stateFlow.value
+
+            if (
+                current.connection != Connection.Ready
+            ) return
+
+            if (
+                current.chats.none {
+                    it.id == event.chatId
+                }
+            ) return
+
+            val mark = event.mark
+
+            if (
+                mark != null &&
+                mark > 0 &&
+                event.setAsUnread == false
+            ) {
+                val key =
+                    event.chatId to event.userId
+
+                val previous =
+                    observedReadMarks[key] ?: 0L
+
+                if (mark > previous) {
+
+                    if (
+                        key !in observedReadMarks &&
+                        observedReadMarks.size >= 4096
+                    ) {
+                        observedReadMarks.remove(
+                            observedReadMarks.keys.first()
+                        )
+                    }
+
+                    observedReadMarks[key] = mark
+                }
+            }
+
+            if (event.ownRead) {
+
+                unreadRevisions[event.chatId] =
+                    unreadRevision(event.chatId) + 1L
+
+                stateFlow.update { latest ->
+                    if (
+                        latest.connection != Connection.Ready
+                    ) {
+                        latest
+                    } else {
+                        latest.copy(
+                            chats = latest.chats.map { chat ->
+                                if (chat.id == event.chatId) {
+                                    chat.copy(
+                                        unread = event.unread,
+                                        unreadLowerBound = false
+                                    )
+                                } else {
+                                    chat
+                                }
+                            }
+                        )
+                    }
+                }
+
+                NetDiagnostics.write(
+                    "CHAT_READ EVENT_OWN"
+                )
+
+                NetDiagnostics.write(
+                    if (event.unread != null)
+                        "CHAT_UNREAD EVENT_SYNC"
+                    else
+                        "CHAT_UNREAD INVALIDATED"
+                )
+
+            } else {
+
+                NetDiagnostics.write(
+                    "CHAT_READ EVENT_PEER"
+                )
+            }
+        }
+    }
+
+    private fun unreadRevision(chatId: String): Long =
+        unreadRevisions[chatId] ?: 0L
+
+    private fun updateUnreadFromServer(
+        chatId: String,
+        unread: java.math.BigInteger,
+        expectedRevision: Long
+    ) {
+        val count = unread
+            .coerceAtMost(Int.MAX_VALUE.toBigInteger())
+            .toInt()
+
+        synchronized(unreadStateLock) {
+            if (
+                unreadRevision(chatId) != expectedRevision
+            ) {
+                NetDiagnostics.write(
+                    "CHAT_UNREAD STALE_RESPONSE"
+                )
+                return
+            }
+
+            stateFlow.update { current ->
+                if (
+                    current.connection != Connection.Ready
+                ) {
+                    current
+                } else {
+                    current.copy(
+                        chats = current.chats.map { chat ->
+                            if (chat.id == chatId) {
+                                chat.copy(
+                                    unread = count,
+                                    unreadLowerBound = false
+                                )
+                            } else {
+                                chat
+                            }
+                        }
+                    )
+                }
+            }
+
+            NetDiagnostics.write(
+                "CHAT_UNREAD SERVER_SYNC count=$count"
+            )
+        }
+    }
+
+    suspend fun markMessageRead(
+        chat: Chat,
+        message: ConversationMessage
+    ): ChatRead.Mark? = readLock.withLock {
+
+        // Privacy gate: never send a read receipt
+        // while Ghost Mode is enabled.
+
+        if (!PrivacySettings.allowsReadReceipts()) {
+            NetDiagnostics.write(
+                "CHAT_READ BLOCKED_GHOST_MODE"
+            )
+
+            return@withLock null
+        }
+
+        if (
+            message.removed ||
+            message.outgoing ||
+            message.time == null
+        ) {
+            return@withLock null
+        }
+
+        val chatId = chat.id.toBigIntegerOrNull()
+            ?: return@withLock null
+
+        val messageId =
+            message.id.toBigIntegerOrNull()
+                ?.takeIf { it.signum() > 0 }
+                ?: return@withLock null
+
+        val active = network
+            ?: return@withLock null
+
+        if (
+            stateFlow.value.connection != Connection.Ready ||
+            active.state != ConnectionState.OPEN
+        ) {
+            return@withLock null
+        }
+
+        try {
+            runInterruptible(Dispatchers.IO) {
+
+                if (
+                    network !== active ||
+                    active.state != ConnectionState.OPEN
+                ) {
+                    return@runInterruptible null
+                }
+
+                // Check privacy again immediately
+                // before creating the network request.
+
+                if (!PrivacySettings.allowsReadReceipts()) {
+                    NetDiagnostics.write(
+                        "CHAT_READ BLOCKED_GHOST_MODE"
+                    )
+
+                    return@runInterruptible null
+                }
+
+                val revision = unreadRevision(chat.id)
+
+                val pending =
+                    PrivacySettings.withReadReceiptPermission {
+                        active.request(
+                            ChatRead.OPCODE,
+                            ChatRead.requestBody(
+                                chatId,
+                                messageId,
+                                System.currentTimeMillis()
+                            ),
+                            10000
+                        )
+                    } ?: run {
+                        NetDiagnostics.write(
+                            "CHAT_READ BLOCKED_GHOST_MODE"
+                        )
+
+                        return@runInterruptible null
+                    }
+
+                val reply = try {
+                    pending.get(
+                        11,
+                        TimeUnit.SECONDS
+                    )
+                } catch (error: Exception) {
+                    pending.cancel(false)
+
+                    if (error is InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+
+                    throw error
+                }
+
+                val result = ChatRead.result(reply)
+
+                if (
+                    result != null &&
+                    network === active
+                ) {
+                    updateUnreadFromServer(
+                        chatId = chat.id,
+                        unread = result.unread,
+                        expectedRevision = revision
+                    )
+                }
+
+                NetDiagnostics.write(
+                    if (result != null)
+                        "CHAT_READ ACCEPTED"
+                    else
+                        "CHAT_READ UNCONFIRMED"
+                )
+
+                result
+            }
+
+        } catch (error: CancellationException) {
+            throw error
+
+        } catch (_: Exception) {
+            NetDiagnostics.write(
+                "CHAT_READ UNCONFIRMED"
+            )
+
+            null
+        }
+    }
+
+    private val sendLock = Mutex()
+
+    private val sendCid =
+        java.util.concurrent.atomic.AtomicLong(
+            System.currentTimeMillis()
+        )
+
+    suspend fun sendText(
+        chat: Chat,
+        text: String,
+        attachments: List<Value.Object> = emptyList(),
+        expectedNetwork: Network? = null,
+        onSending: () -> Unit = {},
+        replyId: java.math.BigInteger? = null,
+        forwardFrom: Pair<java.math.BigInteger, java.math.BigInteger>? = null,
+        marks: List<TextMark> = emptyList()
+    ): MessageSendResult = sendLock.withLock {
+
+        if (
+            chat.kind !in setOf(
+                ChatKind.DIALOG,
+                ChatKind.GROUP
+            ) ||
+            (forwardFrom == null && !ChatSend.validContent(text, attachments.size))
+        ) {
+            return@withLock MessageSendResult(SendState.REJECTED)
+        }
+
+        val active = network
+            ?: return@withLock MessageSendResult(SendState.REJECTED)
+
+        if (
+            (expectedNetwork != null && active !== expectedNetwork) ||
+            stateFlow.value.connection != Connection.Ready ||
+            active.state != ConnectionState.OPEN
+        ) {
+            return@withLock MessageSendResult(SendState.REJECTED)
+        }
+
+        val chatId = chat.id.toBigIntegerOrNull()
+            ?: return@withLock MessageSendResult(SendState.REJECTED)
+
+        var submitted = false
+        val cid = -sendCid.updateAndGet { previous ->
+            maxOf(
+                previous + 1,
+                System.currentTimeMillis()
+            )
+        }
+
+        onSending()
+        try {
+            runInterruptible(Dispatchers.IO) {
+
+                if (
+                    network !== active ||
+                    active.state != ConnectionState.OPEN
+                ) {
+                    return@runInterruptible MessageSendResult(SendState.REJECTED)
+                }
+
+                submitted = true
+                val pending = active.request(
+                    ChatSend.OPCODE,
+                    if (forwardFrom == null) ChatSend.requestBody(chatId, text, cid, attachments, replyId, marks)
+                    else ChatMessageActions.forwardBody(chatId, forwardFrom.first, forwardFrom.second, cid),
+                    10000
+                )
+
+                val reply = try {
+                    pending.get(
+                        11,
+                        TimeUnit.SECONDS
+                    )
+                } catch (error: Exception) {
+                    pending.cancel(false)
+
+                    if (error is InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+
+                    throw error
+                }
+
+                val result = ChatSend.result(
+                    reply,
+                    chatId,
+                    cid
+                )
+
+                NetDiagnostics.write(
+                    "CHAT_SEND $result"
+                )
+
+                val message =
+                    if (result == SendState.ACCEPTED) {
+                        parseSentMessage(
+                            reply.body,
+                            text
+                        )
+                    } else {
+                        null
+                    }
+
+                NetDiagnostics.write(
+                    "CHAT_SEND_MESSAGE parsed=${message != null}"
+                )
+
+                MessageSendResult(
+                    state = result,
+                    message = message,
+                    clientId = cid
+                )
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            withContext(Dispatchers.IO) { reconnectOnTimeout(active, error) }
+            if (!submitted) return@withLock MessageSendResult(SendState.REJECTED)
+            NetDiagnostics.write(
+                "CHAT_SEND UNCONFIRMED"
+            )
+
+            MessageSendResult(
+                SendState.UNCONFIRMED, clientId = cid
+            )
+        }
+    }
+
+    private val previewMutations = mutableMapOf<Pair<String, String>, ConversationMessage>()
+
+    fun updateActionPreview(event: ConversationEvent) {
+        synchronized(unreadStateLock) {
+            val key = event.chatId to event.message.id
+            val before = previewMutations[key]
+            val message = ConversationMerge.reconcile(before, event.message)
+            if (message === before) return
+            previewMutations[key] = message
+            stateFlow.update { snapshot ->
+                snapshot.copy(chats = snapshot.chats.map { chat ->
+                    if (chat.id != event.chatId || chat.lastMessageId != message.id) chat
+                    else chat.copy(preview = if (message.removed) null else message.quoteText())
+                })
+            }
+        }
+    }
+
+    fun updateConfirmedPreview(chatId: String, message: ConversationMessage) {
+        synchronized(unreadStateLock) {
+            stateFlow.update { snapshot ->
+                snapshot.copy(chats = snapshot.chats.map { chat ->
+                    if (chat.id != chatId || (chat.messageTime ?: Long.MIN_VALUE) >
+                        (message.time ?: Long.MIN_VALUE)) chat
+                    else chat.copy(
+                        preview = message.quoteText(), lastMessageId = message.id,
+                        messageTime = message.time, time = formatChatTime(message.time)
+                    )
+                })
+            }
+        }
+    }
+
+    suspend fun forwardMessages(source: Chat, destination: Chat, messages: List<ConversationMessage>,
+                                onConfirmed: (ConversationMessage) -> Unit): Pair<Int, SendState> {
+        val active = network ?: return 0 to SendState.REJECTED
+        val from = source.id.toBigIntegerOrNull() ?: return 0 to SendState.REJECTED
+        var count = 0
+        var needsHistory = false
+        for (message in messages) {
+            val id = message.id.toBigIntegerOrNull() ?: return count to SendState.REJECTED
+            val result = sendText(destination, "", expectedNetwork = active, forwardFrom = from to id)
+            if (result.state != SendState.ACCEPTED) return count to result.state
+            count++
+            if (result.message == null) needsHistory = true else onConfirmed(result.message)
+        }
+        if (needsHistory && network === active) {
+            try {
+                loadHistory(destination).filterNot { it.removed }.forEach(onConfirmed)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                // A confirmed send must not be retried when history refresh fails.
+            }
+        }
+        return count to SendState.ACCEPTED
+    }
+
+    suspend fun readChatFeature(opcode: Int, body: Value.Object): Value.Object {
+        require(opcode in setOf(MessageFeatures.SYNC, MessageFeatures.SECTION, MessageFeatures.ASSETS, MessageFeatures.DETAILS))
+        val active = checkNotNull(network)
+        check(stateFlow.value.connection == Connection.Ready && active.state == ConnectionState.OPEN)
+        return runInterruptible(Dispatchers.IO) {
+            val pending = active.request(opcode, body, 10000)
+            try {
+                val reply = pending.get(11, TimeUnit.SECONDS)
+                check(network === active && ChatMessageActions.result(reply, opcode) == SendState.ACCEPTED)
+                reply.body as Value.Object
+            } finally {
+                if (!pending.isDone) pending.cancel(false)
+            }
+        }
+    }
+
+    suspend fun mutateMessage(chat: Chat, opcode: Int, body: Value.Object): Pair<SendState, Value?> =
+        sendLock.withLock {
+            val active = network
+            if (active == null || stateFlow.value.connection != Connection.Ready ||
+                !chat.canWriteMessages() || active.state != ConnectionState.OPEN
+            ) return@withLock SendState.REJECTED to null
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    if (network !== active || active.state != ConnectionState.OPEN)
+                        return@runInterruptible SendState.REJECTED to null
+                    val pending = active.request(opcode, body, 10000)
+                    try {
+                        val reply = pending.get(11, TimeUnit.SECONDS)
+                        ChatMessageActions.result(reply, opcode) to reply.body
+                    } catch (error: Exception) {
+                        pending.cancel(false)
+                        reconnectOnTimeout(active, error)
+                        throw error
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                SendState.UNCONFIRMED to null
+            }
+        }
+
+    private fun parseSentMessage(
+        body: Value,
+        submittedText: String
+    ): ConversationMessage? {
+
+        val root =
+            (body as? Value.Object)?.fields
+                ?: return null
+
+        val fields =
+            if (root.containsKey("message")) {
+                (root["message"] as? Value.Object)
+                    ?.fields ?: return null
+            } else {
+                root
+            }
+
+        val id = fields["id"]
+            .chatNumericId()
+            ?.takeIf { it.signum() > 0 }
+            ?: return null
+
+        val timestamp =
+            (fields["time"] as? Value.Integer)
+                ?.value
+                ?.takeIf {
+                    it.signum() > 0 &&
+                    it.bitLength() <= 63
+                }
+                ?.toLong()
+                ?: return null
+
+        val sender = fields["sender"]
+            .chatNumericId()
+
+        val me = ownUserId
+
+        if (
+            sender != null &&
+            me != null &&
+            sender != me
+        ) return null
+
+        val removed =
+            (fields["status"] as? Value.Text)
+                ?.value == "REMOVED"
+
+        val content = MessageContentParser.parse(
+            fields = fields,
+            source = "SENT",
+            fallbackText = submittedText
+        )
+
+        return ConversationMessage(
+            id = id.toString(),
+            senderId = (sender ?: me)?.toString(),
+            time = timestamp,
+            text = content.text,
+            outgoing = true,
+            removed = removed,
+            hasAttachments =
+                content.hasAttachments,
+            attachments =
+                content.attachments,
+            link = content.link,
+            extras = MessageFeatures.parse(fields),
+            edited = (fields["status"] as? Value.Text)?.value == "EDITED",
+            revision = fields["updateTime"].chatNumericId()
+                ?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }?.toLong()
+        )
+    }
+
+    private fun reconnectOnTimeout(active: Network, error: Throwable) {
+        if (network === active && isRequestTimeout(error)) active.close()
+    }
+
+    suspend fun loadHistory(
+        chat: Chat,
+        from: Long = maxOf(
+            System.currentTimeMillis(),
+            chat.messageTime
+                ?.takeIf {
+                    it > 0 && it < Long.MAX_VALUE
+                }
+                ?.plus(1L) ?: 0L
+        ),
+        knownIds: List<String> = emptyList()
+    ): List<ConversationMessage> =
+        runInterruptible(Dispatchers.IO) {
+            val active = checkNotNull(network)
+
+            check(stateFlow.value.connection == Connection.Ready)
+            check(active.state == ConnectionState.OPEN)
+
+            val chatId = chat.id.toBigInteger()
+            val me = ownUserId
+
+            val summary = ChatSummary(
+                id = chatId,
+                title = chat.title,
+                kind = ChatKind.UNKNOWN,
+                unread = null,
+                lastEventTime = null
+            )
+
+            val opcode = if (knownIds.isEmpty()) ChatHistory.OPCODE else 71
+            val request = if (knownIds.isEmpty()) ChatHistory.requestBody(summary, from)
+                else LocalContract.fields(
+                    "chatId" to Value.Integer(chatId),
+                    "messageIds" to Value.Array(knownIds.map { Value.Integer(it.toBigInteger()) })
+                )
+            val pending = active.request(opcode, request, 10000)
+            val reply = try {
+                pending.get(11, TimeUnit.SECONDS)
+            } catch (error: Exception) {
+                pending.cancel(false)
+                if (network === active && isRequestTimeout(error)) active.close()
+                throw error
+            }
+
+            val body = reply.body as? Value.Object
+
+            check(
+                reply.command == 1 &&
+                reply.opcode == opcode &&
+                body != null &&
+                !body.fields.containsKey("error")
+            )
+
+            val history = ChatHistory.parse(body, chatId)
+
+            check(history.state == HistoryState.PRESENT)
+
+            check(network === active)
+            check(active.state == ConnectionState.OPEN)
+
+            history.messages.map { message ->
+                ConversationMessage(
+                    id = message.id.toString(),
+                    senderId = message.sender?.toString(),
+                    time = message.time,
+                    text = message.text,
+                    outgoing = me != null && message.sender == me,
+                    removed = message.removed,
+                    hasAttachments = message.hasAttachments,
+                    attachments = message.attachments,
+                    link = message.link,
+                    edited = message.edited,
+                    revision = message.revision,
+                    extras = message.extras,
+                    clientId = message.clientId
+                )
+            }
+        }
 
     fun submit(form: AuthForm, input: String) {
         val prompt = waiting.get() ?: return
@@ -76,9 +1124,24 @@ internal class ChatRepository(
         }
     }
 
-    suspend fun run(retry: Boolean = false) = owner.withLock {
-        var resetAvailable = true
-        stateFlow.value = ChatScreen()
+    fun markOffline() {
+        connectionState(Connection.Offline)
+    }
+
+    private fun connectionState(
+        connection: Connection,
+        error: String? = null,
+        resetAvailable: Boolean = stateFlow.value.resetAvailable,
+        retryable: Boolean = false
+    ) {
+        stateFlow.update { it.copy(connection = connection, form = null, error = error,
+            resetAvailable = resetAvailable, retryable = retryable) }
+    }
+
+    suspend fun run(retry: Boolean = false): ConnectionAttempt = owner.withLock {
+        var resetAvailable = stateFlow.value.resetAvailable
+        var readySince: Long? = null
+        connectionState(if (retry || stateFlow.value.hasSnapshot) Connection.Reconnecting else Connection.Connecting)
         try {
             runInterruptible(Dispatchers.IO) {
                 val store = vault()
@@ -133,6 +1196,7 @@ internal class ChatRepository(
             }
             val active = network
             if (active != null && stateFlow.value.connection == Connection.Ready) {
+                readySince = android.os.SystemClock.elapsedRealtime()
                 val stopped = CompletableDeferred<Unit>()
                 active.onTermination { stopped.complete(Unit) }
                 coroutineScope {
@@ -156,23 +1220,83 @@ internal class ChatRepository(
                         while (isActive) {
                             while (isActive) {
                                 val packet = active.pollEvent() ?: break
-                                val current = stateFlow.value
 
-                                if (current.connection == Connection.Ready) {
-                                    val updated = updater.apply(
-                                        current.chats,
-                                        packet,
-                                        ::formatChatTime
-                                    )
+                                uploadReady(active, packet)
 
-                                    if (updated !== current.chats) {
-                                        stateFlow.value = current.copy(
-                                            chats = updated
+                                ReadEvents.parse(
+                                    packet,
+                                    ownUserId,
+                                    diagnostics = {
+                                        NetDiagnostics.write(it)
+                                    }
+                                )?.let { event ->
+                                    applyReadEvent(event)
+                                }
+
+
+                                MessageFeatures.event(packet)?.let { reactionFlow.emit(it) }
+                                val changes = ConversationEvents.changes(packet, ownUserId)
+                                changes.forEach { event ->
+                                    if (event.message.removed || (event.message.edited && !event.message.preservesText)) updateActionPreview(event)
+                                    conversationEventsFlow.emit(event)
+                                }
+
+                                synchronized(unreadStateLock) {
+                                    val current = stateFlow.value
+
+                                    if (
+                                        current.connection ==
+                                            Connection.Ready &&
+                                        changes.none { previewMutations[it.chatId to it.message.id]?.removed == true }
+                                    ) {
+                                        val updated = updater.apply(
+                                            current.chats,
+                                            packet,
+                                            ::formatChatTime
                                         )
 
-                                        NetDiagnostics.write(
-                                            "CHAT_LIVE UPDATED"
-                                        )
+                                        if (
+                                            updated !== current.chats
+                                        ) {
+                                            val previous =
+                                                current.chats.associateBy {
+                                                    it.id
+                                                }
+
+                                            updated.forEach { chat ->
+                                                val before =
+                                                    previous[chat.id]
+
+                                                if (
+                                                    before?.lastMessageId !=
+                                                        chat.lastMessageId ||
+                                                    before?.unread !=
+                                                        chat.unread
+                                                ) {
+                                                    unreadRevisions[chat.id] =
+                                                        unreadRevision(
+                                                            chat.id
+                                                        ) + 1L
+                                                }
+                                            }
+
+                                            stateFlow.update { latest ->
+                                                if (
+                                                    latest.connection ==
+                                                        Connection.Ready
+                                                ) {
+                                                    latest.copy(
+                                                        chats = updated
+                                                    )
+                                                } else {
+                                                    latest
+                                                }
+                                            }
+
+                                            NetDiagnostics.write(
+                                                "CHAT_LIVE UPDATED"
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -185,7 +1309,7 @@ internal class ChatRepository(
                         events.cancel()
                     }
                 }
-                stateFlow.value = ChatScreen(Connection.Offline, error = "Соединение прервано.", resetAvailable = true)
+                connectionState(Connection.Reconnecting, "Соединение прервано.", true, retryable = true)
             }
         } catch (error: CancellationException) {
             throw error
@@ -198,20 +1322,30 @@ internal class ChatRepository(
             val problem = failure?.problem ?: network?.failure
             NetDiagnostics.write("FAILURE category=${problem ?: error.javaClass.simpleName}" +
                 (code?.let { " code=$it" } ?: ""))
-            stateFlow.value = ChatScreen(Connection.Offline, error = connectionError(error, problem), resetAvailable = resetAvailable)
+            val transient = problem in setOf(NetworkProblem.DNS, NetworkProblem.TCP, NetworkProblem.TRANSPORT,
+                NetworkProblem.WEBSOCKET, NetworkProblem.CLOSED, NetworkProblem.TIMEOUT) || isRequestTimeout(error)
+            val recoverable = resetAvailable && transient
+            connectionState(if (recoverable) Connection.Reconnecting else Connection.Failed,
+                connectionError(error, problem), resetAvailable || error is SessionStorageException, retryable = recoverable)
         } catch (_: LinkageError) {
-            stateFlow.value = ChatScreen(Connection.Offline, error = "Сетевой модуль недоступен.", resetAvailable = resetAvailable)
+            connectionState(Connection.Failed, "Сетевой модуль недоступен.", resetAvailable)
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
                 runCatching { network?.close() }
                 network = null
             }
         }
+        if (!stateFlow.value.retryable) ConnectionAttempt.Stop
+        else if (readySince?.let { android.os.SystemClock.elapsedRealtime() - it >= 30_000 } == true)
+            ConnectionAttempt.RetryAfterReady
+        else ConnectionAttempt.Retry
     }
 
     suspend fun clear(): Boolean = owner.withLock {
         try {
             withContext(Dispatchers.IO) { vault().clear() }
+            synchronized(unreadStateLock) { previewMutations.clear() }
+            stateFlow.value = ChatScreen()
             true
         } catch (_: Exception) {
             stateFlow.value = ChatScreen(Connection.Offline, error = "Не удалось удалить локальную сессию.", resetAvailable = true)
@@ -220,7 +1354,7 @@ internal class ChatRepository(
     }
 
     private fun open(connection: Connection): Network {
-        stateFlow.value = ChatScreen(connection)
+        connectionState(connection)
         val active = createNetwork()
         network = active
         try {
@@ -259,21 +1393,23 @@ internal class ChatRepository(
     }
 
     private fun restore(store: SessionVault, active: Network, token: String) {
-        stateFlow.value = ChatScreen(Connection.Restoring, resetAvailable = true)
+        connectionState(if (stateFlow.value.hasSnapshot) Connection.Reconnecting else Connection.Restoring, resetAvailable = true)
         NetDiagnostics.write("LOGIN START")
         var code: String? = null
         val login = loginSession(active, token) { code = NetDiagnostics.reply("LOGIN", it) }
         if (login == null) {
             NetDiagnostics.write("LOGIN RESULT REJECTED")
             if (code == "client.unsupported-version") checkRelease(true)
-            stateFlow.value = ChatScreen(Connection.Offline, error = "Сервер отклонил сохранённую сессию.", resetAvailable = true)
+            val invalid = invalidSavedSession(code)
+            connectionState(if (invalid) Connection.AuthorizationRequired else Connection.Failed,
+                "Сервер отклонил сохранённую сессию.", resetAvailable = true)
             return
         }
         NetDiagnostics.write("LOGIN RESULT OK renewed=${login.replacement != null}")
         login.replacement?.encodeToByteArray()?.let { replacement ->
             try { store.save(replacement) } finally { replacement.fill(0) }
         }
-        stateFlow.value = ChatScreen(Connection.Syncing, resetAvailable = true)
+        if (!stateFlow.value.hasSnapshot) connectionState(Connection.Syncing, resetAvailable = true)
         val profile = login.body.fields["profile"] as? Value.Object
         val contact = profile?.fields?.get("contact") as? Value.Object
 
@@ -281,7 +1417,7 @@ internal class ChatRepository(
 
         val snapshot = ChatSync.complete(active, login.body, NetDiagnostics::write)
         if (snapshot.state != ChatFieldState.PRESENT) {
-            stateFlow.value = ChatScreen(Connection.Offline, error = "Не удалось загрузить список чатов.", resetAvailable = true)
+            connectionState(Connection.Failed, "Не удалось загрузить список чатов.", resetAvailable = true, retryable = true)
             return
         }
         val chats = snapshot.chats.sortedWith(
@@ -307,7 +1443,8 @@ internal class ChatRepository(
                     ?: it.lastEventTime
                         ?.takeIf { value -> value.bitLength() <= 63 }
                         ?.toLong(),
-                lastMessageId = it.lastMessageId?.toString()
+                lastMessageId = it.lastMessageId?.toString(),
+                kind = it.kind
             )
         }
 
@@ -321,7 +1458,16 @@ internal class ChatRepository(
             "CHAT_AVATARS known=${chats.count { it.avatarUrl != null }} total=${chats.size}"
         )
         check(active.state == ConnectionState.OPEN) { "Connection lost during synchronization" }
-        stateFlow.value = ChatScreen(Connection.Ready, chats, resetAvailable = true)
+        synchronized(unreadStateLock) {
+            unreadRevisions.clear()
+            observedReadMarks.clear()
+
+            stateFlow.value = ChatScreen(
+                Connection.Ready,
+                chats,
+                resetAvailable = true, hasSnapshot = true, sessionEpoch = stateFlow.value.sessionEpoch + 1
+            )
+        }
     }
 }
 
@@ -332,46 +1478,1561 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             checkRelease = { force -> versionProvider.check(force) },
             vault = { AndroidSessionStore(application) },
             createNetwork = {
-                NetDiagnostics.write("CLIENT profile=ANDROID appVersion=${MicaApplication.VERSION} buildNumber=${MicaApplication.BUILD}")
-                KolibriTransport.network(true, installationProfile(application), report = NetDiagnostics::write)
+                val profile = installationProfile(application)
+                NetDiagnostics.write("CLIENT profile=${profile.mobileClientType} appVersion=${MicaApplication.VERSION} buildNumber=${MicaApplication.BUILD}")
+                KolibriTransport.network(true, profile, report = NetDiagnostics::write)
             }
         )
     }
     val state = repository.state
-    private var work: Job? = null
 
-    fun start(retry: Boolean = false) {
-        if (work?.isActive == true) return
-        work = viewModelScope.launch { repository.run(retry) }
+    init {
+        PrivacySettings.initialize(application)
     }
 
-    fun stop() { work?.cancel() }
+    val ghostMode = PrivacySettings.ghostMode
 
-    fun retry() {
-        val previous = work
-        previous?.cancel()
-        work = viewModelScope.launch {
-            previous?.join()
-            repository.run(retry = true)
+    fun setGhostMode(enabled: Boolean): Boolean {
+        val saved = PrivacySettings.setGhostMode(
+            getApplication<Application>(),
+            enabled
+        )
+
+        if (saved) {
+            cancelPendingRead()
+
+            NetDiagnostics.write(
+                "GHOST_MODE enabled=$enabled"
+            )
         }
+
+        return saved
+    }
+    private var work: Job? = null
+    private var backgroundPause: Job? = null
+    private val supervisor = ReconnectSupervisor()
+    private val routes = if (testRepository != null) kotlinx.coroutines.flow.flowOf(RouteState(true))
+        else defaultRoutes(application)
+    private val unconfirmedClientIds = mutableMapOf<String, Long>()
+    private var observedEpoch = 0L
+
+    private val conversationFlow =
+        MutableStateFlow<ConversationState?>(null)
+
+    val conversation = conversationFlow.asStateFlow()
+
+    private var historyWork: Job? = null
+    private var conversationGeneration = 0L
+
+    private var readReceiptWork: Job? = null
+
+    private val confirmedReadMessages =
+        mutableMapOf<String, ConversationMessage>()
+
+    private var pendingReadMessage:
+        ConversationMessage? = null
+
+    private fun compareReadPosition(
+        first: ConversationMessage,
+        second: ConversationMessage
+    ): Int {
+        val timeComparison =
+            (first.time ?: Long.MIN_VALUE)
+                .compareTo(second.time ?: Long.MIN_VALUE)
+
+        if (timeComparison != 0) {
+            return timeComparison
+        }
+
+        return first.id.toBigInteger()
+            .compareTo(second.id.toBigInteger())
     }
 
-    fun reset() {
-        val previous = work
-        previous?.cancel()
-        work = viewModelScope.launch {
-            previous?.join()
-            if (repository.clear()) {
-                withContext(Dispatchers.IO) {
-                    AvatarImages.clear(getApplication<Application>())
-                    LocalChatPins.clear(getApplication<Application>())
+    private fun cancelPendingRead() {
+        readReceiptWork?.cancel()
+        readReceiptWork = null
+        pendingReadMessage = null
+    }
+
+    fun onMessageViewed(
+        chatId: String,
+        messageId: String
+    ) {
+        if (!PrivacySettings.allowsReadReceipts()) {
+            return
+        }
+
+        val opened = conversationFlow.value ?: return
+
+        if (
+            opened.chat.id != chatId ||
+            opened.status != ConversationStatus.Ready ||
+            opened.chat.isSelf ||
+            state.value.connection != Connection.Ready
+        ) return
+
+        val message = opened.messages.firstOrNull {
+            it.id == messageId
+        } ?: return
+
+        if (
+            message.outgoing ||
+            message.removed ||
+            message.time == null ||
+            message.senderId == null
+        ) return
+
+        val confirmed = confirmedReadMessages[chatId]
+
+        if (
+            confirmed != null &&
+            compareReadPosition(message, confirmed) <= 0
+        ) return
+
+        val pending = pendingReadMessage
+
+        if (
+            pending != null &&
+            compareReadPosition(message, pending) <= 0
+        ) return
+
+        readReceiptWork?.cancel()
+        pendingReadMessage = message
+
+        val generation = conversationGeneration
+        val chat = opened.chat
+
+        readReceiptWork = viewModelScope.launch {
+            try {
+                delay(400)
+
+                if (
+                    generation != conversationGeneration ||
+                    conversationFlow.value?.chat?.id != chatId ||
+                    !PrivacySettings.allowsReadReceipts()
+                ) return@launch
+
+                val result = repository.markMessageRead(
+                    chat,
+                    message
+                )
+
+                if (result != null) {
+                    val previous =
+                        confirmedReadMessages[chatId]
+
+                    if (
+                        previous == null ||
+                        compareReadPosition(
+                            message,
+                            previous
+                        ) > 0
+                    ) {
+                        confirmedReadMessages[chatId] =
+                            message
+                    }
+
+                    NetDiagnostics.write(
+                        "READ_VISIBLE ACCEPTED"
+                    )
                 }
-                repository.run()
+
+            } finally {
+                if (
+                    generation == conversationGeneration &&
+                    pendingReadMessage?.id == message.id
+                ) {
+                    pendingReadMessage = null
+                }
             }
         }
     }
 
+
+    val messageCatalog = MessageCatalog(repository::readChatFeature)
+    private val draftMarks = mutableMapOf<String, List<TextMark>>()
+    private val reactionUpdates = linkedMapOf<Pair<String, String>, ReactionSummary>()
+    private val drafts = mutableMapOf<String, String>()
+    private val sendingChats = mutableSetOf<String>()
+
+    private val unconfirmedDrafts =
+        mutableMapOf<String, String>()
+
+    private val pendingLiveMessages =
+        linkedMapOf<String, ConversationMessage>()
+
+    private val messageMutations = mutableMapOf<Pair<String, String>, ConversationMessage>()
+    private val uncertainOperations = mutableSetOf<String>()
+    private val busyMessageOperations = mutableSetOf<String>()
+
+    private val recentConversationEvents =
+        linkedMapOf<Pair<String, String>, ConversationMessage>()
+
+    private fun rememberConversationEvent(
+        event: ConversationEvent
+    ) {
+
+        val key = event.chatId to event.message.id
+
+        val before = recentConversationEvents.remove(key)
+        recentConversationEvents[key] = ConversationMerge.reconcile(before, event.message)
+        if (event.message.edited || event.message.removed) {
+            messageMutations[key] = ConversationMerge.reconcile(messageMutations[key], event.message)
+        }
+
+        while (recentConversationEvents.size > 256) {
+
+            recentConversationEvents.remove(
+                recentConversationEvents.keys.first()
+            )
+        }
+    }
+
+    private fun recentMessages(
+        chatId: String
+    ): List<ConversationMessage> =
+        recentConversationEvents
+            .filterKeys { it.first == chatId }
+            .values
+            .toList()
+
+    init {
+        viewModelScope.launch {
+            repository.conversationEvents.collect { event ->
+                applyConversationEvent(event)
+            }
+        }
+    }
+
+    init {
+        viewModelScope.launch { repository.reactions.collect(::updateReaction) }
+    }
+
+    private fun updateReaction(event: ReactionEvent) {
+        val key = event.chat to event.id
+        val opened = conversationFlow.value
+        val old = opened?.takeIf { it.chat.id == event.chat }?.messages?.find { it.id == event.id }
+        val previous = reactionUpdates[key] ?: old?.extras?.reactions
+        val mine = if (event.hasMine) event.summary.mine else previous?.mine?.takeIf { it in event.summary.counts }
+        val summary = event.summary.copy(mine = mine)
+        reactionUpdates.remove(key)
+        reactionUpdates[key] = summary
+        if (reactionUpdates.size > 512) reactionUpdates.remove(reactionUpdates.keys.first())
+        if (opened != null && old != null && !old.removed) {
+            conversationFlow.value = opened.copy(messages = opened.messages.map {
+                if (it.id == old.id) it.copy(extras = it.extras.copy(reactions = summary)) else it
+            })
+        }
+    }
+
+    fun react(message: ConversationMessage, emoji: String) {
+        val opened = conversationFlow.value ?: return
+        val chat = opened.chat
+        val current = opened.messages.find { it.id == message.id && !it.removed } ?: return
+        if (!chat.canWriteMessages() || opened.status != ConversationStatus.Ready) return
+        val id = current.id.toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return
+        val chatId = chat.id.toBigIntegerOrNull() ?: return
+        val next = emoji.takeUnless { it == current.extras.reactions.mine }
+        val opcode = if (next == null) MessageFeatures.REMOVE else MessageFeatures.REACT
+        val request = MessageFeatures.reactionBody(chatId, id, next)
+        operate("reaction:${chat.id}:$id") {
+            val (result, body) = repository.mutateMessage(chat, opcode, request)
+            if (result == SendState.ACCEPTED) {
+                val info = (body as? Value.Object)?.fields?.get("reactionInfo") ?: body
+                val previous = reactionUpdates[chat.id to current.id] ?: current.extras.reactions
+                val summary = MessageFeatures.reactions(info)?.copy(mine = next) ?: previous.withMine(next)
+                updateReaction(ReactionEvent(chat.id, current.id, summary, true))
+            }
+            result
+        }
+    }
+
+    private fun applyConversationEvent(
+        event: ConversationEvent
+    ) {
+        rememberConversationEvent(event)
+
+        val opened = conversationFlow.value ?: return
+
+        if (opened.chat.id != event.chatId) return
+
+        if (!event.message.edited && !event.message.removed &&
+            opened.messages.any { it.id == event.message.id }) return
+
+        if (
+            opened.status == ConversationStatus.Loading ||
+            opened.loadingOlder
+        ) {
+            pendingLiveMessages[event.message.id] = ConversationMerge.reconcile(
+                pendingLiveMessages[event.message.id], event.message
+            )
+
+            if (pendingLiveMessages.size > 256) {
+                pendingLiveMessages.remove(
+                    pendingLiveMessages.keys.first()
+                )
+            }
+
+            return
+        }
+
+        if (
+            opened.status != ConversationStatus.Ready
+        ) return
+
+        val merged = mergeConversationMessages(
+            opened.messages,
+            listOf(event.message)
+        )
+
+        conversationFlow.value = opened.copy(
+            messages = merged
+        )
+
+        NetDiagnostics.write(
+            "CONVERSATION_LIVE INSERT"
+        )
+    }
+
+    private fun mergeConversationMessages(
+        current: List<ConversationMessage>,
+        incoming: List<ConversationMessage>
+    ): List<ConversationMessage> {
+        val chatId = conversationFlow.value?.chat?.id
+        return ConversationMerge.merge(current, incoming).map { message ->
+            val mutation = chatId?.let { messageMutations[it to message.id] }
+            val merged = if (mutation == null) message else ConversationMerge.reconcile(message, mutation)
+            val reactions = chatId?.let { reactionUpdates[it to message.id] }
+            if (reactions == null || merged.removed) merged else merged.copy(extras = merged.extras.copy(reactions = reactions))
+        }.filterNot { it.removed && it.partial }
+    }
+
+    private fun flushPendingLiveMessages() {
+        val opened = conversationFlow.value ?: return
+
+        if (
+            opened.status != ConversationStatus.Ready ||
+            opened.loadingOlder ||
+            pendingLiveMessages.isEmpty()
+        ) return
+
+        val merged = mergeConversationMessages(
+            opened.messages,
+            pendingLiveMessages.values.toList()
+        )
+
+        pendingLiveMessages.clear()
+
+        conversationFlow.value = opened.copy(
+            messages = merged
+        )
+
+        NetDiagnostics.write(
+            "CONVERSATION_LIVE BUFFER_FLUSH"
+        )
+    }
+
+
+    fun updateMarks(marks: List<TextMark>) {
+        val current = conversationFlow.value ?: return
+        if (current.sending || marks.size > 128 || marks.any { !MessageFeatures.valid(current.draft, it) || it.type == "USER_MENTION" }) return
+        if (current.editing == null) draftMarks[current.chat.id] = marks
+        conversationFlow.value = current.copy(marks = marks)
+    }
+
+    fun updateDraft(text: String) {
+        val current = conversationFlow.value ?: return
+
+        if (text.length > 4096) return
+        if (current.chat.id in sendingChats) return
+
+        val marks = adjustMarks(current.draft, text, current.marks)
+        if (current.editing != null) {
+            conversationFlow.value = current.copy(draft = text, marks = marks)
+            return
+        }
+
+        if (marks.isEmpty()) draftMarks.remove(current.chat.id) else draftMarks[current.chat.id] = marks
+        if (text.isEmpty()) {
+            drafts.remove(current.chat.id)
+        } else {
+            drafts[current.chat.id] = text
+        }
+
+        conversationFlow.value = current.copy(
+            draft = text, marks = marks,
+            sendError =
+                if (current.sendUnconfirmed)
+                    current.sendError
+                else null
+        )
+    }
+
+    private fun appendConfirmedMessages(
+        chatId: String,
+        incoming: List<ConversationMessage>
+    ) {
+        val opened = conversationFlow.value ?: return
+
+        if (opened.chat.id != chatId) return
+
+        val merged = mergeConversationMessages(opened.messages, incoming)
+
+        conversationFlow.value = opened.copy(
+            messages = merged,
+            scrollToBottomVersion =
+                opened.scrollToBottomVersion + 1
+        )
+    }
+
+    fun acknowledgeUnconfirmed() {
+        val current = conversationFlow.value ?: return
+
+        if (!current.sendUnconfirmed) return
+
+        unconfirmedDrafts.remove(current.chat.id)
+        unconfirmedClientIds.remove(current.chat.id)
+
+        conversationFlow.value = current.copy(
+            sendUnconfirmed = false,
+            sendError = null
+        )
+    }
+
+    internal data class FileTransferKey(
+        val chatId: String,
+        val messageId: String,
+        val fileId: String
+    )
+
+    internal class FileTransfer(
+        val state: FileTransferState,
+        val progress: Float? = null,
+        val downloadedBytes: Long = 0L,
+        val totalBytes: Long? = null,
+        val downloadedFile:
+            AttachmentFileLoader.DownloadedFile? = null
+    )
+
+    private val fileTransfers =
+        kotlinx.coroutines.flow.MutableStateFlow<
+            Map<FileTransferKey, FileTransfer>
+        >(emptyMap())
+
+    val fileTransferStates:
+        kotlinx.coroutines.flow.StateFlow<
+            Map<FileTransferKey, FileTransfer>
+        >
+        get() = fileTransfers
+
+    private val fileDownloadJobs = mutableMapOf<FileTransferKey, Job>()
+
+    private val resolvingFiles =
+        mutableSetOf<FileTransferKey>()
+
+    private fun updateFileTransfer(
+        key: FileTransferKey,
+        transfer: FileTransfer
+    ) {
+
+        fileTransfers.update { current ->
+            current + (key to transfer)
+        }
+    }
+
+    fun requestFileDownload(
+        messageId: String,
+        attachment: ChatAttachment.File,
+        context: android.content.Context
+    ) {
+
+        val opened =
+            conversationFlow.value ?: return
+
+        if (
+            opened.status != ConversationStatus.Ready
+        ) return
+
+        val message =
+            opened.messages.firstOrNull {
+                it.id == messageId
+            } ?: return
+
+        if (message.removed) return
+
+        val actualAttachment =
+            message.attachments
+                .filterIsInstance<ChatAttachment.File>()
+                .firstOrNull {
+                    it.id == attachment.id
+                } ?: return
+
+        val key = FileTransferKey(
+            chatId = opened.chat.id,
+            messageId = message.id,
+            fileId = actualAttachment.id.toString()
+        )
+
+        val previous =
+            fileTransfers.value[key]
+
+        if (
+            previous?.state ==
+                FileTransferState.Downloaded
+        ) {
+
+            val cached = previous.downloadedFile
+
+            if (
+                cached != null &&
+                cached.file.isFile &&
+                cached.file.length() == cached.size
+            ) {
+
+                NetDiagnostics.write(
+                    "FILE_ACTION CACHE_READY"
+                )
+
+                AttachmentFileOpener.open(
+                    context = context,
+                    downloaded = cached
+                )
+
+                return
+            }
+
+            fileTransfers.update { current ->
+                current - key
+            }
+
+            NetDiagnostics.write(
+                "FILE_ACTION CACHE_MISSING"
+            )
+        }
+
+        if (!resolvingFiles.add(key)) return
+
+        val appContext =
+            context.applicationContext
+
+        updateFileTransfer(
+            key,
+            FileTransfer(
+                state = FileTransferState.Downloading,
+                totalBytes = actualAttachment.size
+            )
+        )
+
+        fileDownloadJobs[key] = viewModelScope.launch {
+
+            var completed = false
+
+            try {
+
+                NetDiagnostics.write(
+                    "FILE_ACTION START"
+                )
+
+                val result =
+                    repository.resolveFileDownload(
+                        chat = opened.chat,
+                        message = message,
+                        attachment = actualAttachment
+                    )
+
+                if (result == null) {
+
+                    updateFileTransfer(
+                        key,
+                        FileTransfer(
+                            state =
+                                FileTransferState.Failed
+                        )
+                    )
+
+                    return@launch
+                }
+
+                NetDiagnostics.write(
+                    "FILE_ACTION URL_READY"
+                )
+
+                val downloaded =
+                    AttachmentFileLoader.download(
+                        context = appContext,
+                        url = result.url,
+                        displayName =
+                            actualAttachment.name,
+                        expectedSize =
+                            actualAttachment.size,
+                        onProgress = { progress ->
+
+                            updateFileTransfer(
+                                key,
+                                FileTransfer(
+                                    state =
+                                        FileTransferState.Downloading,
+                                    progress =
+                                        progress.fraction,
+                                    downloadedBytes =
+                                        progress.downloaded,
+                                    totalBytes =
+                                        progress.total
+                                )
+                            )
+                        }
+                    )
+
+                if (downloaded == null) {
+
+                    updateFileTransfer(
+                        key,
+                        FileTransfer(
+                            state =
+                                FileTransferState.Failed
+                        )
+                    )
+
+                    NetDiagnostics.write(
+                        "FILE_ACTION FAILED"
+                    )
+
+                    return@launch
+                }
+
+                updateFileTransfer(
+                    key,
+                    FileTransfer(
+                        state =
+                            FileTransferState.Downloaded,
+                        progress = 1f,
+                        downloadedBytes =
+                            downloaded.size,
+                        totalBytes =
+                            downloaded.size,
+                        downloadedFile =
+                            downloaded
+                    )
+                )
+
+                completed = true
+
+                NetDiagnostics.write(
+                    "FILE_ACTION COMPLETE"
+                )
+
+            } catch (error: CancellationException) {
+
+                throw error
+
+            } catch (_: Exception) {
+
+                updateFileTransfer(
+                    key,
+                    FileTransfer(
+                        state =
+                            FileTransferState.Failed
+                    )
+                )
+
+                NetDiagnostics.write(
+                    "FILE_ACTION FAILED"
+                )
+
+            } finally {
+
+                resolvingFiles.remove(key)
+                fileDownloadJobs.remove(key)
+
+                if (
+                    !completed &&
+                    fileTransfers.value[key]?.state ==
+                        FileTransferState.Downloading
+                ) {
+
+                    updateFileTransfer(
+                        key,
+                        FileTransfer(
+                            state =
+                                FileTransferState.Available
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private val outgoingAttachmentsFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<
+            Map<String, List<OutgoingAttachment>>
+        >(emptyMap())
+
+    val outgoingAttachments:
+        kotlinx.coroutines.flow.StateFlow<
+            Map<String, List<OutgoingAttachment>>
+        >
+        get() = outgoingAttachmentsFlow
+
+    private val preparingAttachments =
+        mutableSetOf<String>()
+
+    private val preparingAttachmentChatsFlow =
+        kotlinx.coroutines.flow.MutableStateFlow<
+            Set<String>
+        >(emptySet())
+
+    val preparingAttachmentChats:
+        kotlinx.coroutines.flow.StateFlow<Set<String>>
+        get() = preparingAttachmentChatsFlow
+
+    fun prepareOutgoingAttachments(
+        chatId: String,
+        uris: List<android.net.Uri>,
+        type: OutgoingAttachmentType,
+        replaceExisting: Boolean = false
+    ) {
+
+        val opened =
+            conversationFlow.value ?: return
+
+        if (
+            opened.chat.id != chatId ||
+            opened.status != ConversationStatus.Ready ||
+            uris.isEmpty()
+        ) return
+
+        if (!preparingAttachments.add(chatId)) return
+
+        preparingAttachmentChatsFlow.update {
+            it + chatId
+        }
+
+        val generation = conversationGeneration
+
+        viewModelScope.launch {
+
+            try {
+
+                val existing =
+                    outgoingAttachmentsFlow.value[
+                        chatId
+                    ].orEmpty()
+
+                val categoryConflict =
+                    existing.any {
+                        it.type != type
+                    }
+
+                if (
+                    categoryConflict &&
+                    !replaceExisting
+                ) {
+
+                    NetDiagnostics.write(
+                        "ATTACHMENT_CATEGORY CONFLICT"
+                    )
+
+                    return@launch
+                }
+
+                val selectionBase =
+                    if (replaceExisting) {
+                        emptyList<OutgoingAttachment>()
+                    } else {
+                        existing
+                    }
+
+                val result =
+                    AttachmentSelection.prepare(
+                        context =
+                            getApplication<android.app.Application>(),
+                        uris = uris,
+                        type = type,
+                        existing = selectionBase
+                    )
+
+                if (
+                    generation != conversationGeneration ||
+                    conversationFlow.value?.chat?.id != chatId
+                ) return@launch
+
+                if (result.attachments.isNotEmpty()) {
+
+                    if (replaceExisting) {
+
+                        existing.forEach {
+
+                            OutgoingPhotoThumbnails.remove(
+                                it.id
+                            )
+                        }
+
+                        NetDiagnostics.write(
+                            "ATTACHMENT_CATEGORY REPLACED"
+                        )
+                    }
+
+                    outgoingAttachmentsFlow.update { current ->
+
+                        current + (
+                            chatId to (
+                                selectionBase +
+                                    result.attachments
+                            )
+                        )
+                    }
+                }
+
+                NetDiagnostics.write(
+                    "ATTACHMENT_SELECTION COMPLETE " +
+                        "accepted=${result.attachments.size} " +
+                        "rejected=${result.rejected}"
+                )
+
+                if (result.rejected > 0) {
+
+                    android.widget.Toast.makeText(
+                        getApplication<android.app.Application>(),
+                        "Некоторые вложения не добавлены",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
+
+            } catch (error: CancellationException) {
+
+                throw error
+
+            } catch (_: Exception) {
+
+                NetDiagnostics.write(
+                    "ATTACHMENT_SELECTION FAILED"
+                )
+
+            } finally {
+
+                preparingAttachments.remove(chatId)
+
+                preparingAttachmentChatsFlow.update {
+                    it - chatId
+                }
+            }
+        }
+    }
+
+    fun removeOutgoingAttachment(
+        chatId: String,
+        attachmentId: String
+    ) {
+
+        if (chatId in preparingAttachments) return
+
+        val opened =
+            conversationFlow.value ?: return
+
+        if (
+            opened.chat.id != chatId ||
+            opened.sending
+        ) return
+
+        OutgoingPhotoThumbnails.remove(
+            attachmentId
+        )
+
+        outgoingAttachmentsFlow.update { current ->
+
+            val remaining =
+                current[chatId].orEmpty().filterNot {
+                    it.id == attachmentId
+                }
+
+            if (remaining.isEmpty()) {
+                current - chatId
+            } else {
+                current + (chatId to remaining)
+            }
+        }
+    }
+
+    fun clearOutgoingAttachments(
+        chatId: String
+    ) {
+
+        if (chatId in preparingAttachments) return
+
+        outgoingAttachmentsFlow.value[
+            chatId
+        ].orEmpty().forEach {
+
+            OutgoingPhotoThumbnails.remove(
+                it.id
+            )
+        }
+
+        outgoingAttachmentsFlow.update {
+            it - chatId
+        }
+    }
+
+    data class UploadProgress(val fraction: Float, val processing: Boolean = false)
+
+    private val uploadProgressFlow = MutableStateFlow<Map<String, UploadProgress>>(emptyMap())
+    val uploadProgress = uploadProgressFlow.asStateFlow()
+    private val uploadJobs = mutableMapOf<String, Job>()
+
+    fun cancelUpload() {
+        val chatId = conversationFlow.value?.chat?.id ?: return
+        uploadJobs[chatId]?.cancel()
+    }
+
+    fun beginReply(message: ConversationMessage) {
+        val opened = conversationFlow.value ?: return
+        if (opened.sending || !messageActionRights(opened.chat, message).reply) return
+        conversationFlow.value = opened.copy(
+            reply = message, editing = null,
+            marks = draftMarks[opened.chat.id].orEmpty(),
+            draft = if (opened.editing == null) opened.draft else drafts[opened.chat.id].orEmpty()
+        )
+    }
+
+    fun beginEdit(message: ConversationMessage) {
+        val opened = conversationFlow.value ?: return
+        if (opened.sending || !messageActionRights(opened.chat, message).edit) return
+        conversationFlow.value = opened.copy(editing = message, reply = null, draft = message.text.orEmpty(), marks = message.extras.marks.filterNot { it.type == "USER_MENTION" }, sendError = null)
+    }
+
+    fun cancelMessageMode() {
+        val opened = conversationFlow.value ?: return
+        if (opened.sending) return
+        conversationFlow.value = opened.copy(
+            editing = null, reply = null,
+            marks = draftMarks[opened.chat.id].orEmpty(),
+            draft = if (opened.editing == null) opened.draft else drafts[opened.chat.id].orEmpty()
+        )
+    }
+
+    private fun actionNotice(message: String) {
+        android.widget.Toast.makeText(getApplication<Application>(), message, android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun operate(key: String, operation: suspend () -> SendState) {
+        if (key in uncertainOperations) {
+            actionNotice("Операция уже могла выполниться. Проверьте историю.")
+            return
+        }
+        if (!busyMessageOperations.add(key)) return
+        viewModelScope.launch {
+            try {
+                when (operation()) {
+                    SendState.ACCEPTED -> Unit
+                    SendState.REJECTED -> actionNotice("Сервер отклонил операцию.")
+                    SendState.UNCONFIRMED -> {
+                        uncertainOperations.add(key)
+                        actionNotice("Операция не подтверждена. Проверьте историю.")
+                    }
+                }
+            } finally {
+                busyMessageOperations.remove(key)
+            }
+        }
+    }
+
+    private fun editMessage(opened: ConversationState, message: ConversationMessage) {
+        val chat = opened.chat
+        val chatId = chat.id.toBigIntegerOrNull() ?: return
+        val id = message.id.toBigIntegerOrNull() ?: return
+        val text = opened.draft
+        if (opened.sending || !messageActionRights(chat, message).edit ||
+            !ChatSend.validContent(text, if (message.hasAttachments) 1 else 0)) return
+        operate("edit:${chat.id}:${message.id}") {
+            conversationFlow.value = opened.copy(sending = true)
+            try {
+                val (state, body) = repository.mutateMessage(
+                    chat, ChatMessageActions.EDIT, ChatMessageActions.editBody(chatId, id, text, opened.marks)
+                )
+                if (state == SendState.ACCEPTED) {
+                    val fields = (body as? Value.Object)?.fields
+                    val payload = (fields?.get("message") as? Value.Object)?.fields ?: fields.orEmpty()
+                    val event = ConversationEvent(chat.id, message.copy(
+                        text = (payload["text"] as? Value.Text)?.value ?: text,
+                        extras = message.extras.copy(marks = opened.marks),
+                        edited = true, partial = true,
+                        revision = payload["updateTime"].chatNumericId()
+                            ?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }?.toLong() ?: message.revision
+                    ))
+                    applyConversationEvent(event)
+                    repository.updateActionPreview(event)
+                    val current = conversationFlow.value
+                    if (current?.chat?.id == chat.id && current.editing?.id == message.id) {
+                        conversationFlow.value = current.copy(editing = null, draft = drafts[chat.id].orEmpty(), marks = draftMarks[chat.id].orEmpty())
+                    }
+                }
+                state
+            } finally {
+                val current = conversationFlow.value
+                if (current?.chat?.id == chat.id) conversationFlow.value = current.copy(sending = false)
+            }
+        }
+    }
+
+    fun deleteMessages(messages: List<ConversationMessage>, forEveryone: Boolean) {
+        val opened = conversationFlow.value ?: return
+        val chat = opened.chat
+        val chatId = chat.id.toBigIntegerOrNull() ?: return
+        val selected = opened.messages.filter { current -> messages.any { it.id == current.id } }
+        if (selected.isEmpty() || selected.any {
+            val rights = messageActionRights(chat, it)
+            !rights.delete || (forEveryone && !rights.deleteForEveryone)
+        }) return
+        val ids = selected.map { it.id.toBigIntegerOrNull() ?: return }
+        operate("delete:${chat.id}:${ids.joinToString(",")}") {
+            val (result) = repository.mutateMessage(
+                chat, ChatMessageActions.DELETE, ChatMessageActions.deleteBody(chatId, ids, !forEveryone)
+            )
+            if (result == SendState.ACCEPTED) {
+                selected.forEach {
+                    val event = ConversationEvent(chat.id, ConversationEvents.removed(it.id))
+                    applyConversationEvent(event)
+                    repository.updateActionPreview(event)
+                }
+                val current = conversationFlow.value
+                if (current?.chat?.id == chat.id &&
+                    (selected.any { it.id == current.editing?.id } || selected.any { it.id == current.reply?.id })) {
+                    cancelMessageMode()
+                }
+            }
+            result
+        }
+    }
+
+    fun forwardMessages(messages: List<ConversationMessage>, destination: Chat) {
+        val opened = conversationFlow.value ?: return
+        val chat = opened.chat
+        val selected = opened.messages.filter { current -> messages.any { it.id == current.id } }
+        if (!destination.canWriteMessages() || selected.isEmpty() ||
+            selected.any { !messageActionRights(chat, it).forward }) return
+        val key = "forward:${chat.id}:${destination.id}:${selected.joinToString(",") { it.id }}"
+        operate(key) {
+            val (count, result) = repository.forwardMessages(chat, destination, selected) { confirmed ->
+                applyConversationEvent(ConversationEvent(destination.id, confirmed))
+                repository.updateConfirmedPreview(destination.id, confirmed)
+            }
+            if (count > 0 && result != SendState.ACCEPTED) {
+                uncertainOperations.add(key)
+                actionNotice("Переслано: $count из ${selected.size}. Проверьте чат назначения.")
+            }
+            result
+        }
+    }
+
+    fun sendCurrentMessage() = sendMessage(null)
+    fun sendSticker(sticker: Sticker) = sendMessage(sticker)
+
+    private fun sendMessage(sticker: Sticker?) {
+        val current = conversationFlow.value ?: return
+        val chat = current.chat
+        val chatId = chat.id
+        if (sticker != null && (current.editing != null || sticker.id <= 0)) return
+        val text = if (sticker == null) current.draft else ""
+        current.editing?.let { editMessage(current, it); return }
+        val replyId = current.reply?.id?.toBigIntegerOrNull()
+        val attachments = outgoingAttachmentsFlow.value[chatId].orEmpty()
+        if (chatId in preparingAttachments) return
+
+        if (
+            current.status != ConversationStatus.Ready ||
+            current.sending ||
+            current.loadingOlder ||
+            chat.kind !in setOf(
+                ChatKind.DIALOG,
+                ChatKind.GROUP
+            ) ||
+            !ChatSend.validContent(text, if (sticker == null) attachments.size else 1)
+        ) return
+
+        if (unconfirmedDrafts.containsKey(chatId)) return
+
+        if (!sendingChats.add(chatId)) return
+
+        conversationFlow.value = current.copy(
+            sending = true,
+            sendError = null
+        )
+
+        val job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                yield()
+                val response = if (sticker != null) {
+                    repository.sendText(chat, "", listOf(MessageFeatures.stickerBody(sticker.id)), replyId = replyId)
+                } else if (attachments.isEmpty()) {
+                    repository.sendText(chat, text, replyId = replyId, marks = current.marks)
+                } else {
+                    repository.sendWithAttachments(
+                        getApplication<Application>(), chat, text, attachments,
+                        onProgress = { fraction, processing ->
+                            val progress = UploadProgress(fraction, processing)
+                            uploadProgressFlow.update { it + (chatId to progress) }
+                        },
+                        onSending = {
+                            uploadJobs.remove(chatId)
+                            uploadProgressFlow.update { it - chatId }
+                        },
+                        replyId = replyId, marks = current.marks
+                    )
+                }
+
+                val result = response.state
+
+                when (result) {
+                    SendState.ACCEPTED,
+                    SendState.REJECTED -> {
+                        unconfirmedDrafts.remove(chatId)
+                        unconfirmedClientIds.remove(chatId)
+                    }
+
+                    SendState.UNCONFIRMED -> {
+                        unconfirmedDrafts[chatId] = text
+                        response.clientId?.let { unconfirmedClientIds[chatId] = it }
+                    }
+                }
+
+                val errorMessage = when (result) {
+                    SendState.ACCEPTED -> null
+
+                    SendState.REJECTED ->
+                        "Сообщение не отправлено."
+
+                    SendState.UNCONFIRMED ->
+                        "Отправка не подтверждена. Проверьте историю перед повторной отправкой."
+                }
+
+                if (result == SendState.ACCEPTED) {
+                    if (sticker == null && attachments.isNotEmpty()) clearOutgoingAttachments(chatId)
+                    if (sticker == null && drafts[chatId] == text) {
+                        draftMarks.remove(chatId)
+                        drafts.remove(chatId)
+                    }
+                }
+
+                val active = conversationFlow.value
+
+                if (active?.chat?.id == chatId) {
+                    conversationFlow.value = active.copy(
+                        draft = drafts[chatId].orEmpty(), marks = draftMarks[chatId].orEmpty(),
+                        reply = if (result == SendState.ACCEPTED) null else active.reply,
+                        sending = false,
+                        sendError = errorMessage,
+                        sendUnconfirmed =
+                            unconfirmedDrafts.containsKey(chatId)
+                    )
+                }
+
+                val delivered = response.message?.let { msg ->
+                    if (msg.removed) msg else msg.copy(
+                        hasAttachments = msg.hasAttachments || sticker != null,
+                        extras = msg.extras.copy(
+                            sticker = msg.extras.sticker ?: sticker,
+                            marks = msg.extras.marks.ifEmpty { if (sticker == null && msg.text == text) current.marks else emptyList() }
+                        )
+                    )
+                }
+                if (result == SendState.ACCEPTED) {
+                    delivered?.let {
+                        rememberConversationEvent(ConversationEvent(chatId, it))
+                        repository.updateConfirmedPreview(chatId, it)
+                    }
+                }
+
+                if (
+                    result == SendState.ACCEPTED &&
+                    conversationFlow.value?.chat?.id == chatId
+                ) {
+                    val confirmed = delivered
+
+                    if (confirmed != null) {
+                        appendConfirmedMessages(
+                            chatId,
+                            listOf(confirmed)
+                        )
+
+                        NetDiagnostics.write(
+                            "CHAT_SEND DIRECT_INSERT"
+                        )
+
+                    } else {
+                        // Fallback only if the server
+                        // response lacks message data.
+
+                        NetDiagnostics.write(
+                            "CHAT_SEND HISTORY_FALLBACK"
+                        )
+
+                        try {
+                            val latest =
+                                repository.loadHistory(chat)
+
+                            appendConfirmedMessages(
+                                chatId,
+                                latest
+                            )
+
+                        } catch (
+                            error: CancellationException
+                        ) {
+                            throw error
+
+                        } catch (_: Exception) {
+                            val opened =
+                                conversationFlow.value
+
+                            if (
+                                opened?.chat?.id == chatId
+                            ) {
+                                conversationFlow.value =
+                                    opened.copy(
+                                        sendError =
+                                            "Сообщение отправлено, но историю не удалось обновить."
+                                    )
+                            }
+                        }
+                    }
+                }
+
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val opened = conversationFlow.value
+                if (opened?.chat?.id == chatId) {
+                    conversationFlow.value = opened.copy(
+                        sendError = "Не удалось загрузить вложения. Попробуйте снова."
+                    )
+                }
+            } finally {
+                uploadJobs.remove(chatId)
+                uploadProgressFlow.update { it - chatId }
+                sendingChats.remove(chatId)
+
+                val active = conversationFlow.value
+
+                if (
+                    active?.chat?.id == chatId &&
+                    active.sending
+                ) {
+                    conversationFlow.value = active.copy(
+                        sending = false
+                    )
+                }
+            }
+        }
+        if (attachments.isNotEmpty()) {
+            uploadJobs[chatId] = job
+            uploadProgressFlow.update { it + (chatId to UploadProgress(0f)) }
+        }
+    }
+
+
+    fun openChat(chat: Chat) {
+        cancelPendingRead()
+        historyWork?.cancel()
+        pendingLiveMessages.clear()
+
+        val generation = ++conversationGeneration
+
+        val loading = ConversationState(
+            chat = chat,
+            draft = drafts[chat.id].orEmpty(), marks = draftMarks[chat.id].orEmpty(),
+            sending = chat.id in sendingChats,
+            sendUnconfirmed =
+                unconfirmedDrafts.containsKey(chat.id),
+            sendError =
+                if (unconfirmedDrafts.containsKey(chat.id))
+                    "Отправка не подтверждена. Проверьте историю."
+                else null
+        )
+
+        conversationFlow.value = loading
+
+        historyWork = viewModelScope.launch {
+            try {
+                val latestChat =
+                    state.value.chats.firstOrNull {
+                        it.id == chat.id
+                    } ?: chat
+
+                val messages = repository.loadHistory(
+                    latestChat
+                )
+
+                val active = conversationFlow.value
+
+                if (
+                    generation == conversationGeneration &&
+                    active?.chat?.id == chat.id &&
+                    active.status == ConversationStatus.Loading
+                ) {
+                    conversationFlow.value = active.copy(
+                        status = ConversationStatus.Ready,
+                        messages = mergeConversationMessages(
+                            messages,
+                            recentMessages(chat.id)
+                        )
+                    )
+
+                    flushPendingLiveMessages()
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val active = conversationFlow.value
+
+                if (
+                    generation == conversationGeneration &&
+                    active?.chat?.id == chat.id &&
+                    active.status == ConversationStatus.Loading
+                ) {
+                    conversationFlow.value = active.copy(
+                        status = ConversationStatus.Error,
+                        error = "Не удалось загрузить сообщения."
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadOlder() {
+        val current = conversationFlow.value ?: return
+        val generation = conversationGeneration
+
+        if (
+            current.status != ConversationStatus.Ready ||
+            current.loadingOlder ||
+            !current.hasMore ||
+            historyWork?.isActive == true
+        ) return
+
+        val oldest = current.messages
+            .mapNotNull { it.time }
+            .filter { it > 0 }
+            .minOrNull()
+
+        if (oldest == null) {
+            conversationFlow.value = current.copy(
+                hasMore = false
+            )
+            return
+        }
+
+        val loading = current.copy(
+            loadingOlder = true,
+            olderError = false
+        )
+
+        conversationFlow.value = loading
+
+        historyWork = viewModelScope.launch {
+            try {
+                val older = repository.loadHistory(
+                    current.chat,
+                    oldest
+                )
+
+                val active = conversationFlow.value
+                    ?: return@launch
+
+                if (
+                    generation != conversationGeneration ||
+                    active.chat.id != current.chat.id
+                ) {
+                    return@launch
+                }
+
+                val page = HistoryPagination.merge(
+                    current = active.messages,
+                    older = older,
+                    oldest = oldest
+                )
+
+                val merged = mergeConversationMessages(page.messages, emptyList())
+                val earlier = page.hasMore
+
+                conversationFlow.value = active.copy(
+                    messages = merged,
+                    loadingOlder = false,
+                    hasMore = earlier,
+                    olderError = false
+                )
+
+                flushPendingLiveMessages()
+
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val active = conversationFlow.value
+
+                if (
+                    generation == conversationGeneration &&
+                    active?.chat?.id == current.chat.id
+                ) {
+                    conversationFlow.value = active.copy(
+                        loadingOlder = false,
+                        olderError = true
+                    )
+
+                    flushPendingLiveMessages()
+                }
+            }
+        }
+    }
+
+    fun retryHistory() {
+        conversationFlow.value?.chat?.let(::openChat)
+    }
+
+    fun closeChat() {
+        cancelPendingRead()
+        conversationGeneration++
+        historyWork?.cancel()
+        pendingLiveMessages.clear()
+        historyWork = null
+        conversationFlow.value = null
+    }
+
+
+    private fun recoverConversation(screen: ChatScreen) {
+        val opened = conversationFlow.value ?: return
+        val chat = screen.chats.firstOrNull { it.id == opened.chat.id } ?: opened.chat
+        val generation = conversationGeneration
+        historyWork?.cancel()
+        historyWork = viewModelScope.launch {
+            try {
+                val knownIds = opened.messages.map { it.id }.toHashSet()
+                val fetched = mutableListOf<ConversationMessage>()
+                val serverAnchor = chat.messageTime?.takeIf { it in 1 until Long.MAX_VALUE }?.plus(1)
+                val initial = if (serverAnchor == null) repository.loadHistory(chat)
+                    else repository.loadHistory(chat, serverAnchor)
+                fetched.addAll(initial)
+                var cursor = historyBefore(initial, serverAnchor ?: Long.MAX_VALUE)
+                repeat(2) {
+                    val boundary = cursor ?: return@repeat
+                    if (knownIds.isEmpty() || fetched.any { it.id in knownIds }) return@repeat
+                    val next = repository.loadHistory(chat, boundary)
+                    fetched.addAll(next)
+                    cursor = historyBefore(next, boundary)
+                }
+                val verifyIds = (listOfNotNull(opened.editing?.id, opened.reply?.id) +
+                    opened.messages.asReversed().take(20).map { it.id }).distinct().take(20)
+                if (verifyIds.isNotEmpty()) {
+                    try {
+                        fetched.addAll(repository.loadHistory(chat, knownIds = verifyIds))
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (_: Exception) {
+                        // Older servers may omit targeted history. Only explicit removals are applied.
+                    }
+                }
+                val current = conversationFlow.value ?: return@launch
+                if (generation != conversationGeneration || current.chat.id != chat.id ||
+                    state.value.connection != Connection.Ready || state.value.sessionEpoch != screen.sessionEpoch) return@launch
+                val cid = unconfirmedClientIds[chat.id]
+                val recovered = refreshedConversation(
+                    current, chat, mergeConversationMessages(current.messages, fetched), cid,
+                    fetched.any { it.outgoing && !it.removed && it.clientId != null && it.clientId == cid }
+                )
+                val confirmed = current.sendUnconfirmed && !recovered.sendUnconfirmed
+                if (confirmed) {
+                    if (unconfirmedDrafts[chat.id] == drafts[chat.id]) drafts.remove(chat.id)
+                    unconfirmedDrafts.remove(chat.id)
+                    unconfirmedClientIds.remove(chat.id)
+                    clearOutgoingAttachments(chat.id)
+                }
+                conversationFlow.value = recovered.copy(draft = when {
+                    confirmed || (current.editing != null && recovered.editing == null) -> drafts[chat.id].orEmpty()
+                    else -> recovered.draft
+                })
+                flushPendingLiveMessages()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                val current = conversationFlow.value
+                if (generation == conversationGeneration && current?.chat?.id == chat.id) {
+                    conversationFlow.value = current.copy(loadingOlder = false,
+                        sendError = current.sendError ?: "Не удалось обновить историю.")
+                }
+            }
+        }
+    }
+
+    fun start() {
+        backgroundPause?.cancel()
+        backgroundPause = null
+        if (work?.isActive == true) return
+        launchSupervisor(retry = false)
+    }
+
+    fun stop() {
+        backgroundPause?.cancel()
+        backgroundPause = viewModelScope.launch {
+            delay(3_000)
+            cancelPendingRead()
+            val active = work
+            active?.cancelAndJoin()
+            if (work === active && state.value.hasSnapshot) repository.markOffline()
+        }
+    }
+
+    private fun launchSupervisor(retry: Boolean, before: suspend () -> Boolean = { true }) {
+        val previous = work
+        previous?.cancel()
+        work = viewModelScope.launch {
+            previous?.join()
+            if (before()) supervisor.run(routes, repository::markOffline, repository::run, retry)
+        }
+    }
+
+    fun retry() = launchSupervisor(retry = true)
+
+    fun reset() {
+        val downloads = fileDownloadJobs.values.toList()
+        downloads.forEach { it.cancel() }
+        uploadJobs.values.toList().forEach { it.cancel() }
+        closeChat()
+        recentConversationEvents.clear()
+        messageMutations.clear()
+        reactionUpdates.clear()
+        draftMarks.clear()
+        uncertainOperations.clear()
+        outgoingAttachmentsFlow.value = emptyMap()
+        OutgoingPhotoThumbnails.clear()
+        unconfirmedDrafts.clear()
+        unconfirmedClientIds.clear()
+        launchSupervisor(retry = false) {
+            downloads.joinAll()
+            fileTransfers.value = emptyMap()
+            drafts.clear()
+            confirmedReadMessages.clear()
+            if (!repository.clear()) return@launchSupervisor false
+            observedEpoch = 0L
+            withContext(Dispatchers.IO) {
+                MediaCache.clear(getApplication<Application>(), accountReset = true)
+                LocalChatPins.clear(getApplication<Application>())
+            }
+            true
+        }
+    }
+
     fun submit(form: AuthForm, value: String) = repository.submit(form, value)
+
+    init {
+        viewModelScope.launch {
+            state.collect { screen ->
+                if (screen.connection != Connection.Ready) {
+                    cancelPendingRead()
+                } else if (observedEpoch != screen.sessionEpoch) {
+                    observedEpoch = screen.sessionEpoch
+                    if (conversationFlow.value != null) recoverConversation(screen)
+                }
+            }
+        }
+    }
 
     companion object {
         @Volatile internal var testRepository: ChatRepository? = null
@@ -388,9 +3049,12 @@ internal fun installationProfile(context: Context): DeviceProfile {
         check(prefs.edit().putString("ids", "${ids.first},${ids.second}").commit())
         ids
     }
-    return DeviceProfile(installationId = device, instanceId = instance, mobileClientType = "ANDROID",
-        appVersion = MicaApplication.VERSION, buildNumber = MicaApplication.BUILD)
+    return installationProfile(device, instance)
 }
+
+internal fun installationProfile(device: UUID, instance: UUID): DeviceProfile =
+    DeviceProfile(installationId = device, instanceId = instance, mobileClientType = "DESKTOP",
+        appVersion = MicaApplication.VERSION, buildNumber = MicaApplication.BUILD)
 
 private fun authorizationError(result: PhoneResult, code: String?): String {
     if (code == "client.unsupported-version") return "Сервер отклонил версию клиента."
@@ -410,6 +3074,13 @@ private fun authorizationError(result: PhoneResult, code: String?): String {
 private fun networkFailure(error: Throwable): NetworkFailure? =
     generateSequence(error) { it.cause }.take(10).filterIsInstance<NetworkFailure>().firstOrNull()
 
+private fun isRequestTimeout(error: Throwable): Boolean =
+    generateSequence(error) { it.cause }.take(10).any {
+        it is TimeoutException || it is SocketTimeoutException ||
+            (it is NetworkFailure && it.problem == NetworkProblem.TIMEOUT) ||
+            (it is mica.protocol.ExchangeException && it.result == mica.protocol.ExchangeResult.TIMEOUT)
+    }
+
 private fun connectionError(error: Throwable, problem: NetworkProblem?): String {
     val causes = generateSequence(error) { it.cause }.take(10).toList()
     return when {
@@ -425,13 +3096,22 @@ private fun connectionError(error: Throwable, problem: NetworkProblem?): String 
             "Транспортное соединение недоступно или прервано."
         problem == NetworkProblem.TLS ->
             "Не удалось проверить защищённое соединение."
-        causes.any { it is java.security.GeneralSecurityException } -> "Не удалось открыть защищённое хранилище."
+        causes.any { it is SessionStorageException || it is java.security.GeneralSecurityException } ->
+            "Не удалось открыть защищённое хранилище."
         else -> "Нет соединения или произошла ошибка сеанса."
     }
 }
 
-internal fun List<Chat>.matching(query: String): List<Chat> =
-    filter { it.title.contains(query.trim(), ignoreCase = true) }
+private fun String.forChatSearch() = lowercase().replace('ё', 'е')
+
+internal fun List<Chat>.matching(query: String): List<Chat> {
+    if (query.isBlank()) return this
+    val terms = query.forChatSearch().split(' ', '\t', '\n', '\r', '\u00a0').filter(String::isNotBlank)
+    return filter { chat ->
+        val title = chat.title.forChatSearch()
+        terms.all { it in title }
+    }
+}
 
 
 private fun formatChatTime(timestamp: Long?): String {

@@ -11,7 +11,8 @@ internal fun checkChatSend() {
     val cid = -1000L
     val text = "Synthetic test: Привет"
     check(ChatSend.validText(text))
-    for (invalid in listOf("", "  ", "x\n", "x\u001b", "я".repeat(2049))) check(!ChatSend.validText(invalid))
+    check(ChatSend.validText("first\nsecond\tline"))
+    for (invalid in listOf("", "  ", "\n\t", "x\r", "x\u0000", "x\u001b", "я".repeat(2049))) check(!ChatSend.validText(invalid))
     check(ChatSend.validText("я".repeat(2048)))
     check(ChatSend.requestBody(chat, text, cid) == obj(
         "chatId" to Value.Integer(chat), "notify" to Value.Bool(true),

@@ -36,7 +36,7 @@ fun main(args: Array<String>) {
     val endpoint = URI("wss://example.invalid/auth")
     check(runCatching { FirstRealLogin.target(endpoint, launchConfirmed = true) }.isFailure)
     check(runCatching { FirstRealLogin.target(FirstRealLogin.endpoint, launchConfirmed = false) }.isFailure)
-    check(FirstRealLogin.target(FirstRealLogin.endpoint, launchConfirmed = true).userAgent == "Mica")
+    check(FirstRealLogin.target(FirstRealLogin.endpoint, launchConfirmed = true).userAgent == "Mimp")
     val target = WssTarget.real(endpoint, setOf(endpoint))
     check(target.uri == endpoint && target.trust.protocol == "TLS")
     for (address in listOf(
@@ -55,7 +55,7 @@ fun main(args: Array<String>) {
     val profile = contract.openingBody().fields
     check(profile.keys == setOf("deviceId", "userAgent"))
     check((profile["userAgent"] as Value.Object).fields == mapOf(
-        "deviceType" to Value.Text("WEB"), "deviceName" to Value.Text("Mica"),
+        "deviceType" to Value.Text("WEB"), "deviceName" to Value.Text("Mimp"),
         "appVersion" to Value.Text(MaxClientCompatibility.ADVERTISED_APP_VERSION), "buildNumber" to Value.Integer(216.toBigInteger()),
         "locale" to Value.Text("ru"), "timezone" to Value.Text("UTC"), "screen" to Value.Text("1280x720")
     ))

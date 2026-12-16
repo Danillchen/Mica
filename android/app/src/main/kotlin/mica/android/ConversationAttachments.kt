@@ -1,0 +1,268 @@
+package mica.android
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.key
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import mica.network.ChatAttachment
+
+@Composable
+internal fun ConversationAttachments(
+    attachments: List<ChatAttachment>,
+    modifier: Modifier = Modifier,
+    fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
+    onFileAction: ((ChatAttachment.File) -> Unit)? = null
+) {
+    if (attachments.isEmpty()) return
+
+    val photos = attachments.filterIsInstance<ChatAttachment.Photo>()
+    val others = attachments.filterNot {
+        it is ChatAttachment.Photo
+    }
+
+    var viewerIndex by remember(photos) {
+        mutableStateOf<Int?>(null)
+    }
+
+    val selectedIndex = viewerIndex
+
+    if (
+        selectedIndex != null &&
+        selectedIndex in photos.indices
+    ) {
+        PhotoViewer(
+            photos = photos,
+            initialIndex = selectedIndex,
+            onDismiss = {
+                viewerIndex = null
+            }
+        )
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (photos.isNotEmpty()) {
+            PhotoAlbum(
+                photos = photos,
+                onOpen = { photo ->
+
+                    val index = photos.indexOf(photo)
+
+                    if (index >= 0) {
+                        viewerIndex = index
+                    }
+                }
+            )
+        }
+
+        others.forEachIndexed { index, attachment ->
+            key("other-$index") {
+                when (attachment) {
+
+                    is ChatAttachment.Video -> {
+                        AttachmentPlaceholder("Видео")
+                    }
+
+                    is ChatAttachment.File -> {
+                        val transfer =
+                            fileTransfers[
+                                attachment.id.toString()
+                            ]
+
+                        val transferState =
+                            transfer?.state
+                                ?: if (onFileAction != null)
+                                    FileTransferState.Available
+                                else
+                                    FileTransferState.Unavailable
+
+                        ConversationFile(
+                            attachment = attachment,
+                            transferState = transferState,
+                            progress = transfer?.progress,
+                            downloadedBytes =
+                                transfer?.downloadedBytes ?: 0L,
+                            totalBytes =
+                                transfer?.totalBytes,
+                            downloadedFile =
+                                transfer?.downloadedFile,
+                            onAction = {
+                                onFileAction?.invoke(attachment)
+                            }
+                        )
+                    }
+
+                    is ChatAttachment.Unsupported -> {
+                        AttachmentPlaceholder("Вложение")
+                    }
+
+                    else -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PhotoAlbum(
+    photos: List<ChatAttachment.Photo>,
+    onOpen: (ChatAttachment.Photo) -> Unit
+) {
+    when (photos.size) {
+        1 -> {
+            ConversationPhoto(
+                attachment = photos[0],
+                modifier = Modifier.fillMaxWidth(),
+                allowNetwork = true,
+                onOpen = onOpen,
+                imageContentScale = ContentScale.Fit
+            )
+        }
+
+        2 -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement =
+                    Arrangement.spacedBy(6.dp)
+            ) {
+                photos.forEach { photo ->
+                    ConversationPhoto(
+                        attachment = photo,
+                        modifier = Modifier.weight(1f),
+                        allowNetwork = true,
+                        onOpen = onOpen,
+                        forcedAspectRatio = 1f,
+                        imageContentScale = ContentScale.Crop
+                    )
+                }
+            }
+        }
+
+        3 -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement =
+                    Arrangement.spacedBy(6.dp)
+            ) {
+                ConversationPhoto(
+                    attachment = photos[0],
+                    modifier = Modifier.fillMaxWidth(),
+                    allowNetwork = true,
+                    onOpen = onOpen,
+                    forcedAspectRatio = 1.45f,
+                    imageContentScale = ContentScale.Crop
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement =
+                        Arrangement.spacedBy(6.dp)
+                ) {
+                    photos.drop(1).forEach { photo ->
+                        ConversationPhoto(
+                            attachment = photo,
+                            modifier = Modifier.weight(1f),
+                            allowNetwork = true,
+                            onOpen = onOpen,
+                            forcedAspectRatio = 1f,
+                            imageContentScale = ContentScale.Crop
+                        )
+                    }
+                }
+            }
+        }
+
+        4 -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement =
+                    Arrangement.spacedBy(6.dp)
+            ) {
+                photos.chunked(2).forEach { rowPhotos ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowPhotos.forEach { photo ->
+                            ConversationPhoto(
+                                attachment = photo,
+                                modifier = Modifier.weight(1f),
+                                allowNetwork = true,
+                                onOpen = onOpen,
+                                forcedAspectRatio = 1f,
+                                imageContentScale = ContentScale.Crop
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        else -> {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement =
+                    Arrangement.spacedBy(6.dp)
+            ) {
+                photos.chunked(2).forEach { rowPhotos ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowPhotos.forEach { photo ->
+                            ConversationPhoto(
+                                attachment = photo,
+                                modifier = Modifier.weight(1f),
+                                allowNetwork = true,
+                                onOpen = onOpen,
+                                forcedAspectRatio = 1f,
+                                imageContentScale = ContentScale.Crop
+                            )
+                        }
+
+                        if (rowPhotos.size == 1) {
+                            Spacer(
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentPlaceholder(
+    title: String
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        BasicText(
+            text = title,
+            style = TextStyle(
+                color = Color(0xFFC7BDB4),
+                fontSize = 13.sp
+            )
+        )
+    }
+}

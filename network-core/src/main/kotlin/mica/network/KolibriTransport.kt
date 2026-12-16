@@ -58,7 +58,7 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
             close()
             throw NetworkFailure(problem)
         }
-        runCatching { report(KolibriNative.diagnostic(id)) }
+        runCatching { report("NATIVE_CONNECT OK") }
         Thread({
             try {
                 while (!closed.get()) {
@@ -108,10 +108,9 @@ internal class KolibriTransport internal constructor(private val id: Long, priva
     private fun finish(problem: NetworkProblem?) {
         val tasks = synchronized(pending) {
             if (!closed.compareAndSet(false, true)) return
-            val diagnostic = KolibriNative.diagnostic(id)
             KolibriNative.close(id)
             writer.shutdownNow().filterIsInstance<QueuedWrite>().forEach(QueuedWrite::clear)
-            runCatching { report(diagnostic) }
+            runCatching { report("NATIVE_CLOSE category=" + (problem ?: NetworkProblem.CLOSED).name) }
             pending.toList()
         }
         tasks.forEach { it.completeExceptionally(NetworkFailure(problem ?: NetworkProblem.CLOSED)) }

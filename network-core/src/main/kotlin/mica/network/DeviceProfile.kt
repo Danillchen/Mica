@@ -8,7 +8,7 @@ import java.util.UUID
 import java.util.Properties
 
 internal object MicaApplication {
-    const val NAME = "Mica"
+    const val NAME = "Mimp"
     const val BUILD = 216
 
     var versionProvider: () -> String = { "26.42.0" }

@@ -36,13 +36,23 @@ internal class AndroidSessionStore(context: Context, namespace: String = "mica-s
 
     @Synchronized
     override fun load(): ByteArray? {
-        val entry = preferences.getString(ENTRY, null) ?: return null
-        require(entry.length <= 22000)
-        val bytes = Base64.decode(entry, Base64.NO_WRAP)
-        require(bytes.size in (IV_BYTES + 17)..(IV_BYTES + 16 + 16384))
-        val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.DECRYPT_MODE, checkNotNull(existingKey()), GCMParameterSpec(128, bytes, 0, IV_BYTES))
-        return cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)
+        try {
+            val entry = preferences.getString(ENTRY, null) ?: return null
+            require(entry.length <= 22000)
+            val bytes = Base64.decode(entry, Base64.NO_WRAP)
+            require(bytes.size in (IV_BYTES + 17)..(IV_BYTES + 16 + 16384))
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, checkNotNull(existingKey()), GCMParameterSpec(128, bytes, 0, IV_BYTES))
+            return cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES)
+        } catch (error: java.security.GeneralSecurityException) {
+            throw SessionStorageException(error)
+        } catch (error: IllegalArgumentException) {
+            throw SessionStorageException(error)
+        } catch (error: IllegalStateException) {
+            throw SessionStorageException(error)
+        } catch (error: ClassCastException) {
+            throw SessionStorageException(error)
+        }
     }
 
     @Synchronized
@@ -59,3 +69,5 @@ internal class AndroidSessionStore(context: Context, namespace: String = "mica-s
         const val IV_BYTES = 12
     }
 }
+
+internal class SessionStorageException(cause: Exception) : IllegalStateException(cause)

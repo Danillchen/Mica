@@ -97,7 +97,8 @@ internal object ChatList {
                     ?.take(240)
                     ?.let(::safeTitle)
                     ?.takeIf { it.isNotBlank() }
-                    ?: if (last["attaches"].items().isNotEmpty())
+                    ?: if (MessageFeatures.parse(last).sticker != null) "Стикер"
+                    else if (last["attaches"].items().isNotEmpty())
                         "Вложение" else null
             }
 

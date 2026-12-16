@@ -38,7 +38,7 @@ internal class WssTarget private constructor(val uri: URI, val trust: SSLContext
                 "Endpoint is outside the approved WSS profile"
             }
             val standardTrust = SSLContext.getInstance("TLS").apply { init(null, null, null) }
-            return WssTarget(uri, standardTrust, "Mica")
+            return WssTarget(uri, standardTrust, MicaApplication.NAME)
         }
     }
 }

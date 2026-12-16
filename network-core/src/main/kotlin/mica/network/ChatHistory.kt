@@ -1,12 +1,12 @@
 package mica.network
 
 import mica.protocol.Value
-import java.io.Console
+
 import java.math.BigInteger
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.concurrent.TimeUnit
+
 
 internal enum class HistoryState { MISSING, INVALID, PRESENT }
 internal data class HistoryMessage(
@@ -15,12 +15,18 @@ internal data class HistoryMessage(
     val time: Long?,
     val text: String?,
     val removed: Boolean,
-    val hasAttachments: Boolean
+    val hasAttachments: Boolean,
+    val attachments: List<ChatAttachment> = emptyList(),
+    val link: MessageLinkInfo? = null,
+    val edited: Boolean = false,
+    val revision: Long? = null,
+    val clientId: Long? = null,
+    val extras: MessageExtras = MessageExtras()
 )
 internal data class HistorySnapshot(val state: HistoryState, val messages: List<HistoryMessage>, val skipped: Int = 0)
 
 internal object ChatHistory {
-    private const val OPCODE = 49
+    internal const val OPCODE = 49
     private const val COUNT = 20
     private val dateFormat = DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm").withZone(ZoneId.systemDefault())
     private fun Value?.fields() = (this as? Value.Object)?.fields.orEmpty()
@@ -54,10 +60,31 @@ internal object ChatHistory {
                 continue
             }
             val time = f["time"].integer()?.takeIf { it.signum() >= 0 && it.bitLength() <= 63 }?.toLong()
-            val removed = f["status"].text() == "REMOVED"
-            messages[id] = HistoryMessage(id, f["sender"].chatNumericId(), time,
-                if (removed) null else f["text"].text(), removed,
-                (f["attaches"] as? Value.Array)?.values?.isNotEmpty() == true)
+            val removed =
+                f["status"].text() == "REMOVED"
+
+            val content =
+                MessageContentParser.parse(
+                    fields = f,
+                    source = "HISTORY"
+                )
+
+            messages[id] = HistoryMessage(
+                id = id,
+                sender = f["sender"].chatNumericId(),
+                time = time,
+                text = content.text,
+                removed = removed,
+                hasAttachments =
+                    content.hasAttachments,
+                attachments =
+                    content.attachments,
+                link = content.link,
+                edited = f["status"].text() == "EDITED",
+                revision = f["updateTime"].integer()?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }?.toLong(),
+                extras = MessageFeatures.parse(f),
+                clientId = f["cid"].chatNumericId()?.takeIf { it.signum() < 0 && it.bitLength() <= 63 }?.toLong()
+            )
         }
         val ordered = messages.values.sortedWith(compareBy<HistoryMessage> { it.time ?: Long.MIN_VALUE }.thenBy { it.id })
         return HistorySnapshot(HistoryState.PRESENT, ordered.takeLast(COUNT), skipped)
@@ -87,47 +114,5 @@ internal object ChatHistory {
             }
             "[${timeLabel(message.time)}] $sender: $content"
         }
-    }
-
-    fun open(network: Network, snapshot: ChatSnapshot?, console: Console, me: BigInteger?) {
-        if (snapshot == null || snapshot.state != ChatFieldState.PRESENT || snapshot.chats.isEmpty()) return
-        val state = ChatRead.State(snapshot.chats)
-        val router = ChatLive.Router(me, state)
-        ChatLive.listen(network, router).use {
-            while (network.state == ConnectionState.OPEN) {
-                val input = console.readLine("Select chat (1-%d, Enter to exit): ", snapshot.chats.size)
-                if (network.state != ConnectionState.OPEN) return
-                if (input.isNullOrBlank()) return
-                val index = selection(input, snapshot.chats.size)
-                if (index == null) { println("HISTORY.INVALID_SELECTION"); continue }
-                val chat = snapshot.chats[index]
-                val title = chat.title?.let(ChatList::safeTitle)?.takeIf { it.isNotBlank() } ?: "Unnamed chat"
-                println("Opening chat: $title")
-                router.begin(chat)
-                val reply = try {
-                    network.request(OPCODE, requestBody(chat, System.currentTimeMillis()), 10000).get(11, TimeUnit.SECONDS)
-                } catch (_: Exception) { router.leave(); println("HISTORY.REQUEST_FAILED"); return }
-                val body = reply.body as? Value.Object
-                if (reply.command != 1 || reply.opcode != OPCODE || body == null || body.fields.containsKey("error")) {
-                    router.leave()
-                    println("HISTORY.REJECTED")
-                    continue
-                }
-                val history = parse(body, chat.id)
-                val names = ChatSenderNames.load(network, history, chat, me)
-                lines(history, chat, me, names).forEach { println(it) }
-                if (history.state == HistoryState.PRESENT) {
-                    println("LIVE: Listening for messages in this chat.")
-                    router.enter(chat, history, names).forEach(::println)
-                    try {
-                        while (network.state == ConnectionState.OPEN && ChatSend.prompt(network, chat, console) {
-                            ChatRead.mark(network, chat, router.latest(), state)
-                        }) { }
-                    } finally { router.leave() }
-                } else router.leave()
-                if (network.state == ConnectionState.OPEN) printChatList(snapshot, state)
-            }
-        }
-        if (network.state != ConnectionState.OPEN) println("Connection closed; returning to session manager.")
     }
 }

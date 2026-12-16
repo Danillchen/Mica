@@ -1,3 +1,11 @@
+# Mimp · 16 декабря 2026
+
+Рабочая версия основана на копии Mica-main с экранами переписки, вложениями и управлением кешем. Тип устройства остаётся `DESKTOP` до отдельной команды владельца. Диагностика читает фактический тип из профиля подключения. Проверка профиля входит в тесты приложения.
+
+Переименование сохраняет идентификатор пакета, локальные настройки, ключи сессии, номера версий и JNI. Добавлены адаптивная иконка, поиск по нескольким словам в названии чата и очистка поиска с возвратом к предыдущей позиции.
+
+## Архив предыдущих этапов
+
 # Mica — состояние проекта
 
 Обновлено 30 ноября 2026 года. Разделы предыдущих этапов сохранены как история.
@@ -250,22 +258,3 @@ Stage 52 verification: Android debug APK, JVM tests and emulator instrumentation
 Added MICA_NET for safe native connect stages, sessionInit and connection state, frame headers, phone/SMS/2FA phases and LOGIN result. Android and console use the same wire codec and authorization sequence. Their advertised profiles differ (ANDROID 0.2.16/216 versus DESKTOP 26.42.0/216). No profile change or live MAX retest was made.
 
 Android unit and emulator tests passed. The instrumented scenario checked successful synthetic authorization and restored LOGIN, an explicit version refusal, a malformed protocol frame and a TCP failure. No synthetic phone number, SMS code, password, tokens or message markers appeared in MICA_NET. The APK was installed on emulator-5554 with adb install -r. Console assemble/check passed.
-
-## Stage 52.4 — Android prototype checkpoint
-
-The owner reported a successful live experiment using Kolibri: SMS delivery, 2FA, token storage, initial chat list, incoming server events, heartbeat and restoration after closing the app. This experiment used a DESKTOP profile. With ANDROID, the start-auth request had returned a temporary token without observable SMS delivery. The cause is open.
-
-This checkpoint publishes the ANDROID profile and retains the existing version provider, profile version selection and build number. The Android prototype reuses the console protocol and authorization implementation, with Keystore-backed storage and foreground connection ownership. The offline test fixtures do not use a real account.
-
-Publication checks passed offline for the ANDROID configuration: debug and instrumentation APK builds, five Android JVM tests, and the full network-core and protocol-core Gradle checks. The instrumentation runner was built for this checkpoint, with its earlier emulator run recorded above.
-
-## Stage 53 — Android chat list
-
-- 53.1: fetch one additional chat page when a marker is available, merge chat rows, and resolve missing dialog names.
-- 53.2: parse and display last-message previews, timestamps and available unread counts.
-- 53.3: load avatars over HTTPS from the allowed host, with memory and bounded app-private disk caches.
-- 53.4: save local pins and their order, with drag reordering and a context menu.
-- 53.5.1: handle new-message events for known chats, deduplicate them and update preview, time and ordering. Increment unread only when an incoming sender can be established. If the initial unread count is unknown, show the observed count as a lower bound. Live verification of list updates and counters is deferred.
-
-The publication retains the ANDROID profile. Version selection, build number, local authorization and existing session data are outside this change. Offline debug APK assembly and nine Android unit tests passed, including four new-message event tests.
-The existing network-core and protocol-core Gradle checks also passed offline.

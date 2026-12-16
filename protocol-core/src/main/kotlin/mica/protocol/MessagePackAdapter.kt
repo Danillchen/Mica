@@ -29,10 +29,7 @@ internal object MessagePackAdapter {
                             if (!allowIntegerKeys) reject(Problem.TYPE)
                             value.value.toString()
                         }
-                        else -> {
-                            println("MSGPACK.UNSUPPORTED_KEY_TYPE " + value.javaClass.simpleName)
-                            reject(Problem.TYPE)
-                        }
+                        else -> reject(Problem.TYPE)
                     }
                     if (map!!.containsKey(parsed)) reject(Problem.DUPLICATE)
                     key = parsed
@@ -80,6 +77,7 @@ internal object MessagePackAdapter {
                         val map = type == ValueType.MAP
                         val count = if (map) input.unpackMapHeader() else input.unpackArrayHeader()
                         if (count !in 0..collectionLimit) reject(Problem.SIZE)
+                        if (map && count > (valueLimit - reserved) / 2) reject(Problem.SIZE)
                         val slots = if (map) count * 2 else count
                         if (slots > valueLimit - reserved) reject(Problem.SIZE)
                         if (slots.toLong() > remaining()) reject(Problem.TRUNCATED)
