@@ -7,33 +7,29 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val panelGold =
-    Color(0xFFF1C67B)
+    Palette.ink
 
 private val panelInk =
-    Color(0xFFF3EFEB)
+    Palette.ink
 
 private val panelMuted =
-    Color(0xFFC7BDB4)
+    Palette.muted
 
 @Composable
 internal fun OutgoingAttachmentPanel(
@@ -49,7 +45,7 @@ internal fun OutgoingAttachmentPanel(
         modifier = modifier
             .fillMaxWidth()
             .background(
-                Color(0xFF181818)
+                Palette.panel
             ),
         contentPadding = PaddingValues(
             horizontal = 12.dp,
@@ -140,7 +136,7 @@ private fun OutgoingDocumentCard(
             "Размер неизвестен"
         }
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = Metrics.shape
 
     Row(
         modifier = Modifier
@@ -148,7 +144,7 @@ private fun OutgoingDocumentCard(
             .height(76.dp)
             .clip(shape)
             .background(
-                Color(0xFF242424)
+                Palette.control
             )
             .border(
                 width = 1.dp,
@@ -174,7 +170,7 @@ private fun OutgoingDocumentCard(
                 .width(38.dp)
                 .height(48.dp)
                 .clip(
-                    RoundedCornerShape(8.dp)
+                    Metrics.shape
                 )
                 .background(
                     panelGold.copy(
@@ -188,7 +184,7 @@ private fun OutgoingDocumentCard(
             BasicText(
                 text = extension,
                 maxLines = 1,
-                style = TextStyle(
+                style = uiStyle(
                     color = panelGold,
                     fontSize = 10.sp,
                     fontWeight =
@@ -208,7 +204,7 @@ private fun OutgoingDocumentCard(
                 maxLines = 2,
                 overflow =
                     TextOverflow.Ellipsis,
-                style = TextStyle(
+                style = uiStyle(
                     color = panelInk,
                     fontSize = 12.sp,
                     lineHeight = 15.sp
@@ -220,7 +216,7 @@ private fun OutgoingDocumentCard(
                 maxLines = 1,
                 overflow =
                     TextOverflow.Ellipsis,
-                style = TextStyle(
+                style = uiStyle(
                     color = panelMuted,
                     fontSize = 10.sp
                 )
@@ -254,11 +250,9 @@ private fun AttachmentRemoveButton(
             modifier = Modifier
                 .padding(4.dp)
                 .size(22.dp)
-                .clip(CircleShape)
+                .clip(Metrics.shape)
                 .background(
-                    Color.Black.copy(
-                        alpha = 0.68f
-                    )
+                    Palette.scrim
                 ),
             contentAlignment =
                 Alignment.Center
@@ -272,7 +266,7 @@ private fun AttachmentRemoveButton(
                     1.5.dp.toPx()
 
                 drawLine(
-                    color = Color.White,
+                    color = Palette.ink,
                     start = Offset(
                         size.width * 0.15f,
                         size.height * 0.15f
@@ -286,7 +280,7 @@ private fun AttachmentRemoveButton(
                 )
 
                 drawLine(
-                    color = Color.White,
+                    color = Palette.ink,
                     start = Offset(
                         size.width * 0.85f,
                         size.height * 0.15f

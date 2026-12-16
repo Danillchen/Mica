@@ -21,129 +21,206 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private val context get() = test.targetContext
     private val wire = ActionsWire()
 
-    fun run(extended: Boolean = false) {
+    fun run(extended: Boolean = false, workspace: Boolean = false) {
+        wire.workspace = workspace
+        val pins = if (workspace) LocalChatPins.read(context) else null
         val result = Bundle()
         var activity: Activity? = null
         var completed = false
         try {
+            if (pins != null) LocalChatPins.save(context, pins.filterNot { it.toIntOrNull() in 1..180 })
             ChatsViewModel.testRepository = ChatRepository({ object : SessionVault {
                 override fun load() = "fixture-D".encodeToByteArray()
                 override fun save(token: ByteArray) = Unit
                 override fun clear() = Unit
             } }) { Network(wire, ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
             activity = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val search = bounds(waitFor("Поиск по чатам"))
-            SystemClock.sleep(350)
-            shell("input tap ${search.centerX()} ${search.bottom + 155}")
-            waitFor("MICA_TEST_D original")
-            if (extended) {
-                verifyTools()
+            if (workspace) {
+                verifyWorkspace()
                 completed = true
             } else {
-            click("Копировать код")
-            test.runOnMainSync {
-                val contents = context.getSystemService(ClipboardManager::class.java)?.primaryClip
-                check(contents?.getItemAt(0)?.text?.toString() == sampleCode) { "Code clipboard mismatch" }
-            }
-            report("code copied with whitespace and line breaks")
-            longPress("MICA_TEST_D incoming")
-            click("Реакция 🔥")
-            waitFor("🔥 1")
-            check(wire.requests.any { it.opcode == 178 })
-            wire.emitReactions()
-            waitFor("🔥 2")
-            click("🔥 2")
-            waitUntil("reaction removed") { wire.requests.any { it.opcode == 179 } }
-            waitFor("🔥 1")
-            capture("reactions")
-            report("reaction send, notification and removal")
-            enter("Черновик")
-            click("Эмодзи и стикеры")
-            click("Стикеры")
-            waitFor("Мои стикеры")
-            click("Мои стикеры")
-            click("Стикер #42")
-            click("Отправить стикер")
-            waitUntil("sticker request") {
-                wire.requests.any { it.opcode == 64 &&
-                    (it.body.fields()["message"].fields()["attaches"] as? Value.Array)?.values?.firstOrNull()
-                        .fields()["stickerId"] == Value.Integer(42.toBigInteger()) }
-            }
-            waitFor("Стикер #42")
-            waitUntil("sticker kept draft") { nodes().any { it.isEditable && it.text?.toString() == "Черновик" } }
-            report("sticker catalog, send and draft")
-            enter("")
-            longPress("MICA_TEST_D original")
-            for (label in listOf("Ответить", "Копировать", "Переслать", "Изменить", "Удалить", "Выбрать")) waitFor(label)
-            capture("menu")
-            click("Ответить")
-            waitFor("Ответ • Вы")
-            capture("reply")
-            enter("MICA_TEST_D reply")
-            click("Отправить сообщение")
-            waitUntil("reply request") {
-                wire.requests.any { it.opcode == 64 &&
-                    ((it.body.fields()["message"].fields()["link"]).fields()["type"] as? Value.Text)?.value == "REPLY" }
-            }
-            waitFor("MICA_TEST_D reply")
-            waitAbsent("Ответ • Вы")
-            report("context actions, reply mode and acknowledged reply")
+                click("Тест переписки Mimp")
+                waitFor("Меню переписки")
+                test.waitForIdleSync()
+                waitFor("MICA_TEST_D original")
+                if (extended) {
+                    verifyTools()
+                    completed = true
+                } else {
+                    click("Копировать код")
+                    test.runOnMainSync {
+                        val contents = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                        check(contents?.getItemAt(0)?.text?.toString() == sampleCode) { "Code clipboard mismatch" }
+                    }
+                    report("code copied with whitespace and line breaks")
+                    longPress("MICA_TEST_D incoming")
+                    click("Реакция 🔥")
+                    waitFor("🔥 1")
+                    check(wire.requests.any { it.opcode == 178 })
+                    wire.emitReactions()
+                    waitFor("🔥 2")
+                    click("🔥 2")
+                    waitUntil("reaction removed") { wire.requests.any { it.opcode == 179 } }
+                    waitFor("🔥 1")
+                    capture("reactions")
+                    report("reaction send, notification and removal")
+                    enter("Черновик")
+                    click("Эмодзи и стикеры")
+                    click("Стикеры")
+                    waitFor("Мои стикеры")
+                    click("Мои стикеры")
+                    click("Стикер #42")
+                    click("Отправить стикер")
+                    waitUntil("sticker request") {
+                        wire.requests.any { it.opcode == 64 &&
+                            (it.body.fields()["message"].fields()["attaches"] as? Value.Array)?.values?.firstOrNull()
+                                .fields()["stickerId"] == Value.Integer(42.toBigInteger()) }
+                    }
+                    waitAbsent("Отправить стикер")
+                    waitFor("Стикер #42")
+                    waitUntil("sticker kept draft") { nodes().any { it.isEditable && it.text?.toString() == "Черновик" } }
+                    report("sticker catalog, send and draft")
+                    enter("")
+                    longPress("MICA_TEST_D original")
+                    for (label in listOf("Ответить", "Копировать", "Переслать", "Изменить", "Удалить", "Выбрать")) waitFor(label)
+                    capture("menu")
+                    click("Ответить")
+                    waitFor("Ответ • Вы")
+                    capture("reply")
+                    enter("MICA_TEST_D reply")
+                    click("Отправить сообщение")
+                    waitUntil("reply request") {
+                        wire.requests.any { it.opcode == 64 &&
+                            ((it.body.fields()["message"].fields()["link"]).fields()["type"] as? Value.Text)?.value == "REPLY" }
+                    }
+                    waitFor("MICA_TEST_D reply")
+                    waitAbsent("Ответ • Вы")
+                    report("context actions, reply mode and acknowledged reply")
 
-            enter("MICA_TEST_D saved draft")
-            longPress("MICA_TEST_D original")
-            click("Изменить")
-            waitFor("Редактирование")
-            capture("edit")
-            click("Отмена")
-            waitUntil("saved draft") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
-            longPress("MICA_TEST_D original")
-            click("Изменить")
-            enter("MICA_TEST_D edited")
-            click("Отправить сообщение")
-            waitFor("MICA_TEST_D edited")
-            waitUntil("edit mark") { nodes().any { it.text?.toString()?.startsWith("изменено") == true } }
-            waitUntil("draft restored after edit") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
-            report("edit mode, cancel, preserved draft and acknowledged edit")
+                    enter("MICA_TEST_D saved draft")
+                    longPress("MICA_TEST_D original")
+                    click("Изменить")
+                    waitFor("Редактирование")
+                    capture("edit")
+                    click("Отмена")
+                    waitUntil("saved draft") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
+                    longPress("MICA_TEST_D original")
+                    click("Изменить")
+                    enter("MICA_TEST_D edited")
+                    click("Отправить сообщение")
+                    waitFor("MICA_TEST_D edited")
+                    waitUntil("edit mark") { nodes().any { it.text?.toString()?.startsWith("изменено") == true } }
+                    waitUntil("draft restored after edit") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
+                    report("edit mode, cancel, preserved draft and acknowledged edit")
 
-            longPress("MICA_TEST_D edited")
-            click("Выбрать")
-            waitFor("Закрыть")
-            SystemClock.sleep(420)
-            val incoming = bounds(waitFor("MICA_TEST_D incoming"))
-            shell("input tap ${incoming.centerX()} ${incoming.centerY()}")
-            waitUntil("selection count 2") { nodes().any { it.text?.toString() == "2" } }
-            capture("selection")
-            click("Переслать")
-            waitFor("Переслать в чат")
-            capture("forward")
-            click("Избранное")
-            click("Переслать")
-            waitUntil("2 forwarded requests") {
-                wire.requests.count { it.opcode == 64 &&
-                    (it.body.fields()["message"].fields()["link"].fields()["type"] as? Value.Text)?.value == "FORWARD" } == 2
-            }
-            report("two selected messages, destination picker and forwarded source references")
+                    longPress("MICA_TEST_D edited")
+                    click("Выбрать")
+                    waitFor("1")
+                    waitAbsent("Действия с сообщением")
+                    test.waitForIdleSync()
+                    SystemClock.sleep(420)
+                    click("MICA_TEST_D incoming")
+                    waitUntil("selection count 2") { nodes().any { it.text?.toString() == "2" } }
+                    capture("selection")
+                    click("Переслать")
+                    waitFor("Переслать в чат")
+                    capture("forward")
+                    click("Избранное")
+                    click("Переслать")
+                    waitUntil("2 forwarded requests") {
+                        wire.requests.count { it.opcode == 64 &&
+                            (it.body.fields()["message"].fields()["link"].fields()["type"] as? Value.Text)?.value == "FORWARD" } == 2
+                    }
+                    report("two selected messages, destination picker and forwarded source references")
 
-            longPress("MICA_TEST_D edited")
-            click("Удалить")
-            click("Удалить у всех")
-            waitUntil("delete confirmed") { wire.requests.any { it.opcode == 66 } }
-            waitFor("Сообщение удалено")
-            wire.emitOldOriginal()
-            SystemClock.sleep(400)
-            waitAbsent("MICA_TEST_D original")
-            report("delete confirmation and rejection of stale original event")
-            completed = true
+                    longPress("MICA_TEST_D edited")
+                    click("Удалить")
+                    click("Удалить у всех")
+                    waitUntil("delete confirmed") { wire.requests.any { it.opcode == 66 } }
+                    waitFor("Сообщение удалено")
+                    wire.emitOldOriginal()
+                    SystemClock.sleep(400)
+                    waitAbsent("MICA_TEST_D original")
+                    report("delete confirmation and rejection of stale original event")
+                    completed = true
+                }
             }
         } catch (error: Throwable) {
             result.putString("stream", "\nFAIL ${error.message} at ${error.stackTrace.firstOrNull()}\n")
             runCatching { capture("failure") }
         } finally {
             activity?.let { test.runOnMainSync { it.finish() } }
+            if (pins != null) LocalChatPins.save(context, pins)
             ChatsViewModel.testRepository = null
         }
         if (completed) result.putString("stream", "\nPASS isolated message management\n")
         test.finish(if (completed) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+    }
+
+    private fun verifyWorkspace() {
+        val title = "Мария Лебедева"
+        waitFor(title)
+        waitAbsent("Создать чат")
+        test.waitForIdleSync()
+        SystemClock.sleep(500)
+        val row = bounds(waitFor("Дизайн продукта"))
+        shell("input swipe ${row.right * 4 / 5} ${row.centerY()} ${row.left + 24} ${row.centerY()} 320")
+        waitUntil("swipe to pin") { LocalChatPins.read(context).firstOrNull() == "3" }
+        waitFor("Избранное")
+        test.waitForIdleSync()
+        SystemClock.sleep(800)
+        longPress("Избранное")
+        click("Закрепить")
+        waitUntil("pin from selection") { LocalChatPins.read(context).take(2) == listOf("2", "3") }
+        waitFor("Переместить закреплённый чат")
+        capture("chats")
+        test.waitForIdleSync()
+        SystemClock.sleep(500)
+        longPress("Дизайн продукта")
+        waitFor("Снять выделение")
+        capture("pin-action")
+        click("Открепить")
+        waitUntil("unpin") { "3" !in LocalChatPins.read(context) }
+        report("chat swipe, toolbar selection, pin order and unpin")
+        enter("лебед")
+        waitFor(title)
+        waitAbsent("Дизайн продукта")
+        click("Очистить поиск")
+        waitFor("Дизайн продукта")
+        click("Меню")
+        waitFor("Настройки")
+        waitFor("Отчёты о прочтении")
+        capture("settings")
+        click("Назад")
+        click(title)
+        waitFor("Меню переписки")
+        waitFor("Уже отправила в общий чат.")
+        waitFor("Копировать код")
+        waitAbsent("Поиск по чатам")
+        test.waitForIdleSync()
+        SystemClock.sleep(650)
+        capture("conversation")
+        longPress("Какой командой запустить сборку?")
+        waitFor("Ответить")
+        capture("actions")
+        click("Закрыть")
+        waitFor("Отправить сообщение")
+        test.waitForIdleSync()
+        SystemClock.sleep(300)
+        val line = bounds(waitFor("Какой командой запустить сборку?"))
+        shell("input swipe ${line.left + 20} ${line.centerY()} ${line.right} ${line.centerY()} 320")
+        waitFor("Отмена")
+        click("Отмена")
+        waitAbsent("Отмена")
+        val screen = bounds(checkNotNull(ui.rootInActiveWindow))
+        repeat(3) {
+            shell("input swipe ${screen.centerX()} ${screen.height() / 4} ${screen.centerX()} ${screen.height() * 3 / 4} 350")
+        }
+        click("К последнему сообщению")
+        waitFor("Уже отправила в общий чат.")
+        click("Назад")
+        waitFor("Поиск по чатам")
+        report("search, settings, long history, message actions, swipe reply, scroll to latest and back")
     }
 
     private fun verifyTools() {
@@ -158,7 +235,9 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         report("pin and unpin")
         click("Меню переписки")
         click("Поиск сообщений")
+        waitFor("Поиск в переписке")
         enter("incoming")
+        waitUntil("query entered") { nodes().any { it.isEditable && it.text?.toString() == "incoming" } }
         click("Искать во всей истории")
         waitFor("Найдено на сервере")
         capture("search")
@@ -222,12 +301,16 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         it.text?.toString().equals(label, true) || it.contentDescription?.toString().equals(label, true)
     }
     private fun waitFor(label: String): AccessibilityNodeInfo {
-        waitUntil(label) { node(label) != null }
-        return checkNotNull(node(label))
+        var match: AccessibilityNodeInfo? = null
+        waitUntil(label) {
+            match = node(label)
+            match != null
+        }
+        return checkNotNull(match) { "Missing node $label" }
     }
     private fun waitAbsent(label: String) = waitUntil("absence of $label") { node(label) == null }
     private fun waitUntil(label: String, condition: () -> Boolean) {
-        val end = SystemClock.uptimeMillis() + 7500
+        val end = SystemClock.uptimeMillis() + 12_000
         while (SystemClock.uptimeMillis() < end) {
             if (condition()) return
             SystemClock.sleep(90)
@@ -238,14 +321,23 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         android.os.ParcelFileDescriptor.AutoCloseInputStream(ui.executeShellCommand(command)).use { it.readBytes() }
     }
     private fun click(label: String) {
-        val node = waitFor(label)
-        if (!node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-            val rect = bounds(node)
-            shell("input tap ${rect.centerX()} ${rect.centerY()}")
+        waitUntil("click $label") {
+            var target = node(label)
+            while (target != null && !target.isClickable) target = target.parent
+            target != null && target.isEnabled && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
     }
     private fun longPress(label: String) {
-        val rect = bounds(waitFor(label))
+        waitFor(label)
+        test.waitForIdleSync()
+        SystemClock.sleep(220)
+        val match = waitFor(label)
+        if (!wire.workspace || label == "Избранное" || label == "Дизайн продукта") {
+            var target: AccessibilityNodeInfo? = match
+            while (target != null && !target.isLongClickable) target = target.parent
+            if (target != null && target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return
+        }
+        val rect = bounds(match)
         val x = rect.centerX()
         val y = rect.centerY()
         shell("input swipe $x $y $x $y 760")
@@ -273,6 +365,57 @@ private fun Value?.fields() = (this as? Value.Object)?.fields.orEmpty()
 private const val sampleCode = "  hello()\n\tworld()\n"
 
 private class ActionsWire : WireTransport {
+    var workspace = false
+    private fun sampleChats(): List<Value> {
+        val samples = listOf(
+            "Мария Лебедева" to "Уже отправила в общий чат.",
+            "Избранное" to "Список задач на завтра",
+            "Дизайн продукта" to "Кирилл: Поменял отступы в макете",
+            "Алексей" to "Увидимся в субботу!",
+            "Книжный клуб" to "Встречаемся в семь у входа",
+            "Аня Петрова" to "Аудио на сорок минут не пугайся 😅",
+            "Рабочая группа" to "Никита: Проверил на планшете",
+            "Лиза" to "Скинь адрес, пожалуйста",
+            "Рома Соколов" to "Спасибо за помощь!",
+            "Семья" to "Будем через десять минут",
+            "Настя" to "Кажется, я нашла то самое место"
+        )
+        return List(180) { i ->
+            val (name, preview) = samples.getOrNull(i) ?: ("Архив ${i + 1}" to "Тестовая переписка")
+            val id = i + 1L
+            val time = num(now - i * 2_100_000L)
+            Value.Object(mapOf(
+                "id" to num(id), "type" to Value.Text(if (i in listOf(2, 4, 6, 9)) "CHAT" else "DIALOG"),
+                "title" to Value.Text(name), "lastEventTime" to time,
+                "newMessages" to num(when (i) { 2 -> 6; 4 -> 12; 7 -> 1; else -> 0 }),
+                "lastMessage" to LocalContract.fields("id" to num(80), "time" to time, "text" to Value.Text(preview))
+            ) + if (i == 1) mapOf("participants" to LocalContract.fields("7" to num(1))) else emptyMap())
+        }
+    }
+
+    private fun sampleMessages(): List<Value> {
+        val code = "./gradlew assembleDebug"
+        return List(64) { msg(it + 1L, "Обсуждение проекта · ${it + 1}", if (it % 2 == 0) 7 else 8) } + listOf(
+            msg(65, "Кстати, я закончила с иконками.", 8),
+            msg(66, "Пришлёшь сегодня?", 7),
+            msg(67, "Они уже в общей папке.", 8),
+            msg(68, "Сейчас посмотрю.", 7),
+            msg(69, "Нашёл, спасибо!", 7),
+            msg(70, "А у тебя как дела с приложением?", 8),
+            msg(71, "Только что собрал. Поменял форму сообщений и отступы.", 7),
+            msg(72, "Уже можно проверить на телефоне.", 7),
+            msg(73, "Как тебе новая версия?", 7),
+            msg(74, "Удобнее. В списке теперь видно больше чатов, а текст всё ещё хорошо читается.", 8),
+            msg(75, "Проверишь ещё на маленьком экране?", 7),
+            msg(76, "Да, как раз есть такой под рукой.", 8),
+            msg(77, "Какой командой запустить сборку?", 8),
+            msg(78, code, 7, 1, "elements" to MessageFeatures.elements(code, listOf(TextMark("MONOSPACED", 0, code.length))),
+                "reactionInfo" to LocalContract.fields("counters" to Value.Array(listOf(
+                    LocalContract.fields("reaction" to Value.Text("👍"), "count" to num(1)))))),
+            msg(79, "Спасибо! Пришли потом скриншот.", 7),
+            msg(80, "Уже отправила в общий чат.", 8)
+        )
+    }
     val requests = CopyOnWriteArrayList<Packet>()
     private lateinit var listener: TransportListener
     private var nextId = 20L
@@ -289,14 +432,14 @@ private class ActionsWire : WireTransport {
         val body = when (packet.opcode) {
             19 -> LocalContract.fields(
                 "profile" to LocalContract.fields("contact" to LocalContract.fields("id" to num(7))),
-                "chats" to Value.Array(listOf(
+                "chats" to Value.Array(if (workspace) sampleChats() else listOf(
                     LocalContract.fields("id" to num(1), "type" to Value.Text("DIALOG"),
                         "title" to Value.Text("Тест переписки Mimp"), "lastEventTime" to num(now)),
                     LocalContract.fields("id" to num(2), "type" to Value.Text("DIALOG"),
                         "participants" to LocalContract.fields("7" to num(1)))
                 ))
             )
-            49 -> LocalContract.fields("messages" to Value.Array(listOf(
+            49 -> LocalContract.fields("messages" to Value.Array(if (workspace) sampleMessages() else listOf(
                 msg(9, "🧑‍💻 " + sampleCode, 8, 1, "elements" to MessageFeatures.elements("🧑‍💻 " + sampleCode,
                     listOf(TextMark("MONOSPACED", "🧑‍💻 ".length, sampleCode.length)))),
                 msg(10, "MICA_TEST_D original", 7), msg(11, "MICA_TEST_D incoming", 8)

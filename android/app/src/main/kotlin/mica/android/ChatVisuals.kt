@@ -1,71 +1,97 @@
 package mica.android
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.*
 
-internal fun avatarBrush(id: String): Brush {
-    val colors = when (Math.floorMod(id.hashCode(), 5)) {
-        0 -> listOf(Color(0xFF595273), Color(0xFF332E43))
-        1 -> listOf(Color(0xFF8C593F), Color(0xFF482E26))
-        2 -> listOf(Color(0xFF446661), Color(0xFF233C3A))
-        3 -> listOf(Color(0xFF485D76), Color(0xFF293646))
-        else -> listOf(Color(0xFF756042), Color(0xFF403322))
-    }
-    return Brush.linearGradient(colors)
+internal enum class Symbol {
+    Search, Menu, Close, Back, Pin, Unpin, Reply, Copy, Forward, Edit, Delete, Select, Check,
+    Smile, Send, Clock, Down, Grip, Settings, Attachment, Poll, Folder, More, Arrow
 }
 
 @Composable
-internal fun ChatMenuButton(open: () -> Unit) {
-    Canvas(Modifier.size(44.dp).clip(CircleShape).semantics { contentDescription = "Меню переписки" }
-        .clickable(role = Role.Button, onClick = open)) {
-        for (i in -1..1) drawCircle(Color(0xFFEDE6DC), 1.9.dp.toPx(), center + Offset(0f, i * 7.dp.toPx()))
-    }
-}
-
-@Composable
-internal fun SmileButton(open: () -> Unit) {
-    Canvas(Modifier.size(42.dp, 48.dp).clip(CircleShape).semantics { contentDescription = "Эмодзи и стикеры" }
-        .clickable(role = Role.Button, onClick = open)) {
-        val color = Color(0xFFD8BE93)
-        val radius = 11.dp.toPx()
-        val stroke = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round)
-        drawCircle(color, radius, center, style = stroke)
-        for (i in listOf(-1, 1)) drawCircle(color, 1.3.dp.toPx(), center + Offset(i * 3.7.dp.toPx(), -2.8.dp.toPx()))
-        drawArc(color, 30f, 120f, false, center - Offset(radius * .52f, radius * .51f),
-            Size(radius * 1.04f, radius * 1.04f), style = stroke)
-    }
-}
-
-@Composable
-internal fun ConversationBackdrop() {
-    Canvas(Modifier.fillMaxSize()) {
-        drawRect(Brush.linearGradient(listOf(Color(0xFF171614), Color(0xFF101113), Color(0xFF191716))))
-        val step = 52.dp.toPx()
-        val tint = Color(0x0CF1C67B)
-        for (row in 0..(size.height / step).toInt()) {
-            for (col in 0..(size.width / step).toInt()) {
-                val origin = Offset((col + if (row % 2 == 0) .2f else .7f) * step, (row + .4f) * step)
-                if ((row * 3 + col * 5) % 7 == 1) {
-                    val r = 3.2.dp.toPx()
-                    drawLine(tint, origin - Offset(r, 0f), origin + Offset(r, 0f), 1.dp.toPx())
-                    drawLine(tint, origin - Offset(0f, r), origin + Offset(0f, r), 1.dp.toPx())
-                } else drawCircle(tint, 1.2.dp.toPx(), origin)
-            }
+internal fun LineIcon(symbol: Symbol, size: Dp = 21.dp, color: Color = Palette.ink) {
+    Canvas(Modifier.size(size)) {
+        val unit = this.size.minDimension / 24f
+        val weight = 1.65f * unit
+        val stroke = Stroke(weight, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        fun point(x: Int, y: Int) = Offset(unit * x, unit * y)
+        fun line(vararg coords: Int) {
+            val path = Path()
+            path.moveTo(coords[0] * unit, coords[1] * unit)
+            for (i in 2 until coords.size step 2) path.lineTo(coords[i] * unit, coords[i + 1] * unit)
+            drawPath(path, color, style = stroke)
         }
+        fun dot(x: Int, y: Int) = drawCircle(color, 1.45f * unit, point(x, y))
+        fun ring(x: Int, y: Int, r: Float) = drawCircle(color, r * unit, point(x, y), style = stroke)
+        when (symbol) {
+            Symbol.Search -> { ring(10, 10, 7f); line(15, 15, 21, 21) }
+            Symbol.Menu -> { dot(12, 5); dot(12, 12); dot(12, 19) }
+            Symbol.More -> { dot(5, 12); dot(12, 12); dot(19, 12) }
+            Symbol.Close -> { line(5, 5, 19, 19); line(5, 19, 19, 5) }
+            Symbol.Back -> { line(11, 5, 4, 12, 11, 19); line(4, 12, 21, 12) }
+            Symbol.Arrow -> { line(9, 6, 15, 12, 9, 18) }
+            Symbol.Pin, Symbol.Unpin -> {
+                line(8, 3, 16, 3, 16, 10, 19, 14, 5, 14, 8, 10, 8, 3)
+                line(12, 14, 12, 21)
+                if (symbol == Symbol.Unpin) line(3, 3, 21, 21)
+            }
+            Symbol.Reply -> { line(10, 5, 3, 12, 10, 19); line(4, 12, 15, 12, 20, 15, 21, 19) }
+            Symbol.Forward -> { line(14, 5, 21, 12, 14, 19); line(20, 12, 9, 12, 4, 15, 3, 19) }
+            Symbol.Copy -> { line(9, 8, 20, 8, 20, 21, 9, 21, 9, 8); line(15, 5, 15, 3, 4, 3, 4, 16, 6, 16) }
+            Symbol.Edit -> { line(4, 16, 17, 3, 21, 7, 8, 20, 3, 21, 4, 16); line(14, 6, 18, 10) }
+            Symbol.Delete -> { line(3, 6, 21, 6); line(9, 6, 9, 3, 15, 3, 15, 6); line(6, 6, 7, 21, 17, 21, 18, 6); line(10, 10, 10, 17); line(14, 10, 14, 17) }
+            Symbol.Select -> { line(20, 12, 20, 21, 3, 21, 3, 4, 15, 4); line(7, 11, 11, 15, 21, 4) }
+            Symbol.Check -> line(4, 12, 10, 18, 21, 6)
+            Symbol.Smile -> {
+                ring(12, 12, 9.5f); dot(9, 9); dot(15, 9)
+                drawArc(color, 30f, 120f, false, point(7, 7), Size(unit * 10, unit * 10), style = stroke)
+            }
+            Symbol.Clock -> { ring(12, 12, 9.5f); line(12, 6, 12, 12, 16, 14) }
+            Symbol.Send -> { line(3, 4, 21, 12, 3, 20, 6, 12, 3, 4); line(6, 12, 14, 12) }
+            Symbol.Down -> { line(5, 13, 12, 20, 19, 13); line(12, 4, 12, 20) }
+            Symbol.Grip -> { line(5, 9, 19, 9); line(5, 15, 19, 15) }
+            Symbol.Settings -> { line(3, 7, 7, 7); ring(10, 7, 3f); line(13, 7, 21, 7); line(3, 17, 12, 17); ring(15, 17, 3f); line(18, 17, 21, 17) }
+            Symbol.Attachment -> {
+                val path = Path().apply {
+                    moveTo(19 * unit, 11 * unit)
+                    lineTo(11 * unit, 19 * unit)
+                    cubicTo(5 * unit, 25 * unit, -2 * unit, 16 * unit, 4 * unit, 11 * unit)
+                    lineTo(12 * unit, 3 * unit)
+                    cubicTo(16 * unit, -1 * unit, 22 * unit, 5 * unit, 18 * unit, 9 * unit)
+                    lineTo(10 * unit, 17 * unit)
+                    cubicTo(8 * unit, 19 * unit, 5 * unit, 16 * unit, 7 * unit, 14 * unit)
+                    lineTo(14 * unit, 7 * unit)
+                }
+                drawPath(path, color, style = stroke)
+            }
+            Symbol.Poll -> { line(4, 3, 4, 21, 21, 21); line(9, 11, 9, 17); line(14, 5, 14, 17); line(19, 8, 19, 17) }
+            Symbol.Folder -> line(3, 5, 10, 5, 12, 8, 21, 8, 21, 19, 3, 19, 3, 5)
+        }
+    }
+}
+
+@Composable
+internal fun IconControl(symbol: Symbol, label: String, modifier: Modifier = Modifier,
+                        color: Color = Palette.ink, enabled: Boolean = true, onClick: () -> Unit) =
+    Control(label, onClick, modifier, enabled = enabled, shape = Metrics.pill) {
+        LineIcon(symbol, color = if (enabled) color else Palette.disabled)
+    }
+
+@Composable
+internal fun ChatBadge(chat: Chat, size: Dp = 40.dp) {
+    Box(Modifier.size(size).clip(Metrics.pill).background(Palette.hover)
+        .border(Metrics.hairline, Palette.line, Metrics.pill), contentAlignment = Alignment.Center) {
+        ChatAvatar(chat)
     }
 }

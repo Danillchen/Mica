@@ -3,41 +3,25 @@ package mica.android
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
 import mica.network.*
 import kotlinx.coroutines.launch
-
-private val gold = Color(0xFFF1C67B)
-private val white = Color(0xFFF3EFEB)
-private val muted = Color(0xFFC7BDB4)
-private val panel = Color(0xFF211F1D)
 
 @Composable
 internal fun PollEditor(send: (mica.protocol.Value.Object) -> Unit, close: () -> Unit) {
     val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var question by remember { mutableStateOf("") }
     var answers by remember { mutableStateOf(listOf("", "")) }
-    ToolDialog("Новый опрос", close) {
+    WorkspacePane("Новый опрос", close) {
         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             ToolInput(question, "Вопрос", 255) { question = it }
@@ -54,9 +38,9 @@ internal fun PollEditor(send: (mica.protocol.Value.Object) -> Unit, close: () ->
                 }
             }
             if (answers.size < 10) MessageActionText("＋ Добавить вариант", { answers = answers + "" })
-            BasicText("Один вариант ответа. Голоса могут быть видны участникам.", style = TextStyle(color = muted))
+            BasicText("Один вариант ответа. Голоса могут быть видны участникам.", style = uiStyle(color = Palette.muted))
             if (answers.all(String::isNotBlank) && answers.map { it.trim().lowercase() }.distinct().size != answers.size)
-                BasicText("Варианты должны различаться.", style = TextStyle(color = gold))
+                BasicText("Варианты должны различаться.", style = uiStyle(color = Palette.ink))
         }
         val valid = question.isNotBlank() && answers.all(String::isNotBlank) &&
             answers.map { it.trim().lowercase() }.distinct().size == answers.size
@@ -80,32 +64,32 @@ internal fun PollCard(chat: Chat, messageId: String, initial: ChatPoll, catalog:
         catch (_: Exception) { failure = true }
         finally { loading = false }
     }
-    BasicText(poll.title, style = TextStyle(color = white, fontWeight = FontWeight.Bold, fontSize = 16.sp))
-    BasicText("Опрос · Голосов: ${poll.total}", style = TextStyle(color = muted, fontSize = 13.sp))
+    BasicText(poll.title, style = uiStyle(color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp))
+    BasicText("Опрос · Голосов: ${poll.total}", style = uiStyle(color = Palette.muted, fontSize = 13.sp))
     val open = interactive && !loading && !failure && (poll.settings and 8 == 0)
     poll.options.forEach { option ->
         val chosen = option.id in selected
         val share = if (poll.total > 0) (option.votes.toFloat() / poll.total).coerceIn(0f, 1f) else 0f
-        Box(Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(12.dp))
-            .background(Color.Black.copy(alpha = .18f)).semantics { this.selected = chosen }
+        Box(Modifier.fillMaxWidth().padding(top = 6.dp).clip(Metrics.shape)
+            .background(Palette.control).semantics { this.selected = chosen }
             .clickable(enabled = open) {
                 selected = if (chosen) selected - option.id else setOf(option.id)
             }) {
             if (share > 0f) Box(Modifier.matchParentSize()) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(gold.copy(alpha = .16f)))
+                Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(Palette.line))
             }
             Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                BasicText(if (chosen) "●  " else "○  ", style = TextStyle(color = gold))
-                BasicText(option.text, Modifier.weight(1f), style = TextStyle(color = white))
-                BasicText(" ${option.votes}", style = TextStyle(color = muted))
+                BasicText(if (chosen) "●  " else "○  ", style = uiStyle(color = Palette.ink))
+                BasicText(option.text, Modifier.weight(1f), style = uiStyle(color = Palette.ink))
+                BasicText(" ${option.votes}", style = uiStyle(color = Palette.muted))
             }
         }
     }
     if (loading) MicaLoadingIndicator(diameter = 22.dp)
-    if (failure) BasicText("Не удалось подтвердить состояние опроса.", style = TextStyle(color = muted))
+    if (failure) BasicText("Не удалось подтвердить состояние опроса.", style = uiStyle(color = Palette.muted))
     val changed = selected != poll.options.filter { it.mine }.map { it.id }.toSet()
     if (open && selected.isNotEmpty() && changed) {
-        BasicText("Ваш выбор может быть виден другим.", style = TextStyle(color = muted, fontSize = 12.sp))
+        BasicText("Ваш выбор может быть виден другим.", style = uiStyle(color = Palette.muted, fontSize = 12.sp))
         MessageActionText("Проголосовать", {
             loading = true
             scope.launch {

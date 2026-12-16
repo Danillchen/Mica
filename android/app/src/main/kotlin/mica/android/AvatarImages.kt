@@ -11,13 +11,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -85,6 +83,9 @@ internal object AvatarImages {
         val age = System.currentTimeMillis() - created
         return age in 0 until TTL
     }
+
+    // LruCache.get is thread-safe. Do not acquire the disk lock or hash URLs on the UI thread.
+    fun cached(address: String): Bitmap? = memory.get(address)?.takeIf { fresh(it.created) }?.bitmap
 
     private fun memoryEntry(key: String): Entry? {
         val entry = memory.get(key) ?: return null
@@ -202,10 +203,10 @@ internal object AvatarImages {
                 if (epoch != generation) {
                     null
                 } else {
-                    memoryEntry(key)?.also {
+                    memoryEntry(address)?.also {
                         NetDiagnostics.write("AVATAR_CACHE MEMORY_HIT")
                     } ?: diskEntry(dir, key)?.also {
-                        memory.put(key, it)
+                        memory.put(address, it)
                         NetDiagnostics.write("AVATAR_CACHE DISK_HIT")
                     }
                 }
@@ -228,7 +229,7 @@ internal object AvatarImages {
                     null
                 } else if (bitmap != null) {
                     memory.put(
-                        key,
+                        address,
                         Entry(bitmap, System.currentTimeMillis())
                     )
 
@@ -333,7 +334,7 @@ internal object AvatarImages {
 
 @Composable
 internal fun ChatAvatar(chat: Chat) {
-    val accent = Color(0xFFF1C67B)
+    val accent = Palette.ink
 
     if (chat.isSelf) {
         Canvas(Modifier.size(25.dp)) {
@@ -359,13 +360,11 @@ internal fun ChatAvatar(chat: Chat) {
     val address = chat.avatarUrl
 
     var bitmap by remember(address) {
-        mutableStateOf<Bitmap?>(null)
+        mutableStateOf(address?.let(AvatarImages::cached))
     }
 
-    LaunchedEffect(address) {
-        bitmap = address?.let {
-            AvatarImages.load(context, it)
-        }
+    if (!address.isNullOrBlank() && bitmap == null) LaunchedEffect(address) {
+        bitmap = AvatarImages.load(context, address)
     }
 
     val image = bitmap
@@ -379,11 +378,12 @@ internal fun ChatAvatar(chat: Chat) {
         )
     } else {
         BasicText(
-            text = chat.title.take(1).uppercase(),
-            style = TextStyle(
-                color = accent,
-                fontSize = 22.sp
-            )
+            text = remember(chat.title) {
+                chat.title.trim().split(' ').filter { it.isNotEmpty() }.take(2)
+                    .joinToString("") { String(Character.toChars(it.codePointAt(0))) }.uppercase()
+            },
+            style = Type.body.copy(fontSize = 16.sp, color = accent),
+            maxLines = 1
         )
     }
 }

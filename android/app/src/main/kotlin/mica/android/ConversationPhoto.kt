@@ -5,7 +5,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,14 +15,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import mica.network.ChatAttachment
-
-private val photoGold = Color(0xFFF1C67B)
-private val photoBackground = Color(0xFF24211D)
-private val photoMuted = Color(0xFFC7BDB4)
 
 private enum class PhotoLoadState {
     Waiting,
@@ -146,13 +140,13 @@ internal fun ConversationPhoto(
         loadState = PhotoLoadState.Failed
     }
 
-    val shape = RoundedCornerShape(12.dp)
+    val shape = Metrics.shape
 
     Box(
         modifier = modifier
             .aspectRatio(aspect)
             .clip(shape)
-            .background(photoBackground)
+            .background(Palette.panel)
             .semantics {
                 contentDescription = "Фотография"
             },
@@ -185,7 +179,7 @@ internal fun ConversationPhoto(
             loadState == PhotoLoadState.Loading -> {
                 MicaLoadingIndicator(
                     diameter = 32.dp,
-                    color = photoGold
+                    color = Palette.ink
                 )
             }
 
@@ -200,7 +194,7 @@ internal fun ConversationPhoto(
                 ) {
                     PhotoPlaceholder(
                         title = "Повторить загрузку",
-                        color = photoGold
+                        color = Palette.ink
                     )
                 }
             }
@@ -208,14 +202,14 @@ internal fun ConversationPhoto(
             loadState == PhotoLoadState.Unavailable -> {
                 PhotoPlaceholder(
                     title = "Фото недоступно",
-                    color = photoMuted
+                    color = Palette.muted
                 )
             }
 
             else -> {
                 PhotoPlaceholder(
                     title = "Фотография",
-                    color = photoMuted
+                    color = Palette.muted
                 )
             }
         }
@@ -230,7 +224,7 @@ private fun PhotoPlaceholder(
     BasicText(
         text = title,
         modifier = Modifier.padding(16.dp),
-        style = TextStyle(
+        style = uiStyle(
             color = color,
             fontSize = 13.sp
         )

@@ -4,8 +4,6 @@ import mica.network.ChatAttachment
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
@@ -14,6 +12,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.selected
@@ -21,7 +20,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,7 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.TextRange
@@ -39,10 +36,7 @@ import androidx.compose.runtime.*
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.Alignment
@@ -51,7 +45,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,13 +54,6 @@ import java.time.LocalDate
 import java.util.Locale
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-
-private val conversationBackground = Color(0xFF121212)
-private val conversationGold = Color(0xFFF1C67B)
-private val conversationInk = Color(0xFFF3EFEB)
-private val conversationMuted = Color(0xFFACA39A)
-private val incomingSurface = Color(0xFF282829)
-private val outgoingSurface = Color(0xFF493821)
 
 @Composable
 internal fun ConversationScreen(
@@ -116,7 +102,6 @@ internal fun ConversationScreen(
     var unpin by remember(state.chat.id) { mutableStateOf(false) }
     var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
-    details?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
     var sheetOpen by rememberSaveable(state.chat.id) { mutableStateOf(false) }
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
@@ -125,37 +110,63 @@ internal fun ConversationScreen(
     val context = LocalContext.current
     val draftKey = state.chat.id to state.editing?.id
     val input = remember(draftKey) { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
-    val selected = state.messages.filter { it.id in selectedIds && !it.removed }
-    val selectedRights = selected.map { messageActionRights(state.chat, it) }
+    val selected = remember(state.messages, selectedIds) {
+        if (selectedIds.isEmpty()) emptyList() else state.messages.filter { it.id in selectedIds && !it.removed }
+    }
+    val selectedRights = remember(state.chat, selected) { selected.map { messageActionRights(state.chat, it) } }
+    val menuMessage = remember(state.messages, menuId) {
+        menuId?.let { id -> state.messages.firstOrNull { it.id == id && !it.removed } }
+    }
+    val transfers = remember(fileTransfers, state.chat.id) {
+        fileTransfers.entries.asSequence().filter { it.key.chatId == state.chat.id }
+            .groupBy { it.key.messageId }.mapValues { (_, entries) -> entries.associate { it.key.fileId to it.value } }
+    }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    BackHandler {
+    val hasActions = menuMessage != null || details != null || packId != null ||
+        deleting.isNotEmpty() || pinTarget != null || unpin
+    fun clearActions() {
+        menuId = null
+        details = null
+        pinTarget = null
+        unpin = false
+        packId = null
+        deleting = emptyList()
+        tools = false
+    }
+    fun back() {
         when {
             sheetOpen -> sheetOpen = false
+            hasActions || tools -> clearActions()
             selectedIds.isNotEmpty() -> selectedIds = emptySet()
             state.editing != null || state.reply != null -> onCancelMode()
             else -> onBack()
         }
     }
+    BackHandler(onBack = ::back)
     LaunchedEffect(screenActive) {
         if (!screenActive) {
             sheetOpen = false
-            menuId = null
+            clearActions()
             selectedIds = emptySet()
             forward = emptyList()
             deleting = emptyList()
         }
     }
 
-
-
     val listState = rememberLazyListState()
+    // The newest message anchors the bottom even while the IME or action panel resizes the viewport.
+    val timeline = remember(state.messages) { state.messages.asReversed() }
+    val group = state.chat.kind == mica.network.ChatKind.GROUP
     val scope = rememberCoroutineScope()
 
     fun jumpToMessage(id: String) {
-        val index = state.messages.indexOfFirst { it.id == id && !it.removed }
+        val index = timeline.indexOfFirst { it.id == id && !it.removed }
         if (index >= 0) {
-            scope.launch { listState.animateScrollToItem(index) }
+            scope.launch {
+                if (kotlin.math.abs(listState.firstVisibleItemIndex - index) > 8) listState.scrollToItem(index)
+                else listState.animateScrollToItem(index)
+            }
         } else {
             android.widget.Toast.makeText(context, "Оригинал недоступен в загруженной истории.",
                 android.widget.Toast.LENGTH_SHORT).show()
@@ -164,35 +175,11 @@ internal fun ConversationScreen(
 
     val canPublish = canReact && state.status == ConversationStatus.Ready && !state.sending &&
         state.editing == null && !state.loadingOlder && !state.sendUnconfirmed && !preparingAttachments
-    if (tools) ToolDialog("Переписка", { tools = false }) {
-        MessageActionText("Поиск сообщений", { tools = false; lookup = "search" })
-        MessageActionText("Отложенные сообщения", { tools = false; lookup = "delayed" })
-        if (state.chat.canWriteMessages()) MessageActionText("Создать опрос", {
-            tools = false; pollEditor = true
-        }, enabled = canPublish)
-    }
     if (pollEditor && canPublish) PollEditor(onPoll) { keyboard?.hide(); pollEditor = false }
     lookup?.let {
         MessageLookup(state, catalog, it == "delayed", it.takeUnless { key -> key == "search" || key == "delayed" },
             ::jumpToMessage, { lookup = null })
     }
-    if (pinTarget != null || unpin) {
-        val dismiss = { pinTarget = null; unpin = false }
-        ToolDialog(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", dismiss) {
-            BasicText("Изменение видно участникам чата.", style = TextStyle(color = conversationMuted))
-            if (unpin) MessageActionText("Открепить", { onPin(null, false); dismiss() }, enabled = canReact)
-            else {
-                MessageActionText("Закрепить без уведомления", { onPin(pinTarget, false); dismiss() }, enabled = canReact)
-                MessageActionText("Закрепить и уведомить", { onPin(pinTarget, true); dismiss() }, enabled = canReact)
-            }
-        }
-    }
-    packId?.let { id ->
-        StickerPicker(catalog, state.chat, emptyList(), id, canPublish,
-            insert = { packId = null; onDraftChange(state.draft + it) },
-            send = { packId = null; onSendSticker(it) }, dismiss = { packId = null })
-    }
-
     fun copyMessages(messages: List<ConversationMessage>) {
         val text = messages.mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
         if (text.isNotEmpty()) {
@@ -205,274 +192,65 @@ internal fun ConversationScreen(
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
-    state.messages.firstOrNull { it.id == menuId && !it.removed }?.let { message ->
-        val rights = messageActionRights(state.chat, message)
-        MessageContextMenu(
-            rights, reactions = message.extras.reactions,
-            onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
-            onDetails = { details = message },
-            pinned = state.chat.pinnedMessage?.id == message.id,
-            onPin = if (canReact) {{
-                if (state.chat.pinnedMessage?.id == message.id) unpin = true else pinTarget = message
-            }} else null,
-            onPack = message.extras.sticker?.setId?.let { id -> { packId = id } },
-            onDismiss = { menuId = null }, onReply = { onReply(message) },
-            onCopy = { copyMessages(listOf(message)) }, onForward = { forward = listOf(message) },
-            onEdit = { onEdit(message) }, onDelete = { deleting = listOf(message) },
-            onSelect = { toggleSelected(message.id) }
-        )
-    }
-
     if (forward.isNotEmpty()) {
-        ForwardDestinationDialog(destinationChats, onDismiss = { forward = emptyList() }) { destination ->
+        ForwardDestinationScreen(destinationChats, onDismiss = { forward = emptyList() }) { destination ->
             onForwardMessages(forward, destination)
             forward = emptyList()
             selectedIds = emptySet()
         }
     }
-    if (deleting.isNotEmpty()) {
-        DeleteMessagesDialog(
-            deleting.size, deleting.all { messageActionRights(state.chat, it).deleteForEveryone },
-            onDismiss = { deleting = emptyList() }
-        ) { forEveryone ->
-            onDeleteMessages(deleting, forEveryone)
-            deleting = emptyList()
-            selectedIds = emptySet()
-        }
+    val showScrollDown by remember(listState) {
+        derivedStateOf { listState.firstVisibleItemIndex > 2 }
     }
-
-
-
-
-
-    val showScrollDown by remember {
-        derivedStateOf {
-            val layout = listState.layoutInfo
-            val lastVisible = layout.visibleItemsInfo
-                .lastOrNull()?.index ?: 0
-
-            layout.totalItemsCount > 0 &&
-                layout.totalItemsCount - 1 - lastVisible > 2
-        }
-    }
-
-    var initialScrollDone by remember(state.chat.id) {
-        mutableStateOf(false)
-    }
-
-    val latestState by rememberUpdatedState(state)
-
-    val latestViewedCallback by
-        rememberUpdatedState(onMessageViewed)
-
-    // Observe visible incoming messages only.
-    LaunchedEffect(
-        state.chat.id,
-        initialScrollDone,
-        ghostMode,
-        screenActive
-    ) {
-        if (
-            !initialScrollDone ||
-            ghostMode ||
-            !screenActive
-        ) return@LaunchedEffect
-
-        snapshotFlow {
-            val current = latestState
-
-            if (
-                current.status != ConversationStatus.Ready ||
-                current.chat.isSelf
-            ) {
-                null
-            } else {
-                val layout = listState.layoutInfo
-
-                val visibleIds =
-                    layout.visibleItemsInfo
-                        .filter { item ->
-                            val visibleStart = maxOf(
-                                item.offset,
-                                layout.viewportStartOffset
-                            )
-
-                            val visibleEnd = minOf(
-                                item.offset + item.size,
-                                layout.viewportEndOffset
-                            )
-
-                            val visibleSize =
-                                (visibleEnd - visibleStart)
-                                    .coerceAtLeast(0)
-
-                            val requiredSize = minOf(
-                                item.size,
-                                layout.viewportEndOffset -
-                                    layout.viewportStartOffset
-                            )
-
-                            requiredSize > 0 &&
-                                visibleSize >=
-                                    requiredSize * 0.5f
-                        }
-                        .mapNotNull {
-                            it.key as? String
-                        }
-                        .toHashSet()
-
-                current.messages.lastOrNull {
-                    it.id in visibleIds &&
-                    !it.outgoing &&
-                    !it.removed &&
-                    it.senderId != null &&
-                    it.time != null
-                }?.id
-            }
-        }.collect { messageId ->
-            if (messageId != null) {
-                latestViewedCallback(
-                    state.chat.id,
-                    messageId
-                )
-            }
-        }
-    }
-
-
-    var previousLastMessageId by remember(state.chat.id) {
-        mutableStateOf<String?>(null)
-    }
-
-    var handledScrollVersion by remember(state.chat.id) {
-        mutableLongStateOf(state.scrollToBottomVersion)
-    }
-
-    var followingLatest by remember(state.chat.id) {
-        mutableStateOf(true)
-    }
-
-    LaunchedEffect(state.chat.id, initialScrollDone) {
-        if (!initialScrollDone) return@LaunchedEffect
-
+    val latestTimeline by rememberUpdatedState(timeline)
+    val latestViewed by rememberUpdatedState(onMessageViewed)
+    val covered = lookup != null || pollEditor || forward.isNotEmpty() || sheetOpen
+    val ready = state.status == ConversationStatus.Ready
+    val allowReceipts = screenActive && !ghostMode && !covered && ready && !state.chat.isSelf
+    LaunchedEffect(state.chat.id, allowReceipts) {
+        if (!allowReceipts) return@LaunchedEffect
         snapshotFlow {
             val layout = listState.layoutInfo
-
-            val lastVisible =
-                layout.visibleItemsInfo
-                    .lastOrNull()?.index ?: -1
-
-            layout.totalItemsCount > 0 &&
-                lastVisible >= layout.totalItemsCount - 2
-        }.collect { nearBottom ->
-            followingLatest = nearBottom
-        }
+            val visible = latestTimeline
+            // Reverse layout lists the newest visible item first. Skip a stale layout during a merge.
+            layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                val message = visible.getOrNull(item.index) ?: return@firstNotNullOfOrNull null
+                if (message.id != item.key || message.outgoing || message.removed ||
+                    message.senderId == null || message.time == null) return@firstNotNullOfOrNull null
+                val shown = minOf(item.offset + item.size, layout.viewportEndOffset) -
+                    maxOf(item.offset, layout.viewportStartOffset)
+                val required = minOf(item.size, layout.viewportEndOffset - layout.viewportStartOffset)
+                message.id.takeIf { required > 0 && shown * 2 >= required }
+            }
+        }.collect { id -> if (id != null) latestViewed(state.chat.id, id) }
     }
 
-    // Unified scroll controller.
-    LaunchedEffect(
-        state.chat.id,
-        state.messages.lastOrNull()?.id,
-        state.scrollToBottomVersion,
-        initialScrollDone
-    ) {
-        val latest = state.messages.lastOrNull()
-            ?: return@LaunchedEffect
-
-        val previous = previousLastMessageId
-
-        val explicitScroll =
-            state.scrollToBottomVersion !=
-                handledScrollVersion
-
-        val newMessage =
-            previous != null &&
-                previous != latest.id
-
-        previousLastMessageId = latest.id
-
-        handledScrollVersion =
-            state.scrollToBottomVersion
-
-        if (!initialScrollDone) {
-            return@LaunchedEffect
-        }
-
-        val shouldScroll =
-            explicitScroll ||
-                (newMessage && followingLatest)
-
-        if (!shouldScroll) {
-            return@LaunchedEffect
-        }
-
-        // Wait for the updated list layout.
-        withFrameNanos { }
-
-        if (listState.canScrollForward) {
-            listState.animateScrollToItem(
-                state.messages.lastIndex
-            )
+    var lastVersion by remember(state.chat.id) { mutableLongStateOf(state.scrollToBottomVersion) }
+    var newestId by remember(state.chat.id) { mutableStateOf(timeline.firstOrNull()?.id) }
+    LaunchedEffect(state.chat.id, timeline.firstOrNull()?.id, state.scrollToBottomVersion) {
+        val newest = timeline.firstOrNull()?.id ?: return@LaunchedEffect
+        val explicit = lastVersion != state.scrollToBottomVersion
+        val follow = newestId != newest && !listState.isScrollInProgress && listState.firstVisibleItemIndex <= 1
+        newestId = newest
+        lastVersion = state.scrollToBottomVersion
+        if (explicit || follow) {
+            if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
+            else if (listState.canScrollBackward) listState.animateScrollToItem(0)
         }
     }
-
     val latestLoadOlder by rememberUpdatedState(onLoadOlder)
-
-    LaunchedEffect(state.chat.id, state.status) {
-        if (
-            state.status == ConversationStatus.Ready &&
-            state.messages.isNotEmpty()
-        ) {
-            listState.scrollToItem(state.messages.lastIndex)
-            initialScrollDone = true
-        } else {
-            initialScrollDone = false
-        }
-    }
-
-    // Prefetch history before the user reaches the top.
-    LaunchedEffect(state.chat.id, initialScrollDone) {
-        if (!initialScrollDone) return@LaunchedEffect
-
-        var previousIndex = listState.firstVisibleItemIndex
-        var previousOffset = listState.firstVisibleItemScrollOffset
-
-        var requestedBoundary: String? = null
-
+    val canLoad by rememberUpdatedState(ready && state.hasMore && !state.loadingOlder && !state.olderError)
+    LaunchedEffect(state.chat.id) {
+        var requested: String? = null
         snapshotFlow {
-            Pair(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset
-            )
-        }.collect { (index, offset) ->
-
-            val movingTowardsOlder =
-                index < previousIndex ||
-                (
-                    index == previousIndex &&
-                    offset < previousOffset
-                )
-
-            previousIndex = index
-            previousOffset = offset
-
-            val current = latestState
-
-            val boundary =
-                current.messages.firstOrNull()?.id
-
-            if (
-                movingTowardsOlder &&
-                listState.isScrollInProgress &&
-                index <= 20 &&
-                boundary != null &&
-                boundary != requestedBoundary &&
-                current.status == ConversationStatus.Ready &&
-                current.hasMore &&
-                !current.loadingOlder &&
-                !current.olderError
-            ) {
-                requestedBoundary = boundary
+            val layout = listState.layoutInfo
+            val oldestVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            if (canLoad && listState.isScrollInProgress && listState.lastScrolledForward &&
+                oldestVisible >= 0 && layout.totalItemsCount - oldestVisible <= 21)
+                latestTimeline.lastOrNull()?.id else null
+        }.collect { boundary ->
+            if (boundary != null && requested != boundary) {
+                requested = boundary
                 latestLoadOlder()
             }
         }
@@ -482,106 +260,76 @@ internal fun ConversationScreen(
         Column(
             Modifier
                 .fillMaxSize()
-                .background(conversationBackground)
+                .background(Palette.canvas)
                 .safeDrawingPadding()
         ) {
-            if (selected.isNotEmpty()) {
-                Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF1B1A18)).padding(horizontal = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MessageActionText("Закрыть", { selectedIds = emptySet() })
-                    BasicText(selected.size.toString(), Modifier.weight(1f),
-                        style = TextStyle(color = conversationInk, fontSize = 16.sp))
-                    if (selectedRights.any { it.copy }) MessageActionText("Копировать", { copyMessages(selected) })
-                    if (selectedRights.all { it.forward }) MessageActionText("Переслать", { forward = selected })
-                    if (selectedRights.all { it.delete }) MessageActionText("Удалить", { deleting = selected })
-                }
-            } else {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF1B1A18))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        Modifier
-                            .size(44.dp)
-                            .semantics {
-                                contentDescription = "Назад"
-                            }
-                            .clickable(
-                                role = Role.Button,
-                                onClick = onBack
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(
-                            "‹",
-                            style = TextStyle(
-                                color = conversationGold,
-                                fontSize = 36.sp
-                            )
-                        )
+            Row(Modifier.fillMaxWidth().background(Palette.panel).heightIn(min = Metrics.topBar)
+                .padding(horizontal = Metrics.small), verticalAlignment = Alignment.CenterVertically) {
+                if (selected.isNotEmpty()) {
+                    IconControl(Symbol.Close, "Закрыть") { selectedIds = emptySet(); clearActions() }
+                    BasicText(selected.size.toString(), Modifier.weight(1f), style = Type.title)
+                    if (selectedRights.any { it.copy }) IconControl(Symbol.Copy, "Копировать") {
+                        copyMessages(selected)
+                        selectedIds = emptySet()
                     }
-
-                    Box(Modifier.size(38.dp).clip(CircleShape).background(avatarBrush(state.chat.id)),
-                        contentAlignment = Alignment.Center) { ChatAvatar(state.chat) }
-                    Spacer(Modifier.width(12.dp))
-
-                    BasicText(
-                        text = state.chat.title,
-                        modifier = Modifier.weight(1f),
-                        style = TextStyle(
-                            color = conversationInk,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    ChatMenuButton { focusManager.clearFocus(); keyboard?.hide(); tools = true }
+                    if (selectedRights.all { it.forward }) IconControl(Symbol.Forward, "Переслать") { forward = selected }
+                    if (selectedRights.all { it.delete }) IconControl(Symbol.Delete, "Удалить", color = Palette.danger) {
+                        deleting = selected
+                    }
+                } else {
+                    IconControl(Symbol.Back, "Назад", onClick = ::back)
+                    ChatBadge(state.chat, 34.dp)
+                    Spacer(Modifier.width(Metrics.inset))
+                    Column(Modifier.weight(1f)) {
+                        BasicText(state.chat.title, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (connection != Connection.Ready) ConnectionLabel(connection)
+                    }
+                    IconControl(if (tools) Symbol.Close else Symbol.More, "Меню переписки") {
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                        val expand = !tools
+                        clearActions()
+                        tools = expand
+                    }
                 }
             }
-            if (!state.sending && selected.isEmpty() && input.value.text == state.draft)
-                FormatBar(input.value, state.marks, onMarks)
+            DividerLine()
+            androidx.compose.animation.AnimatedVisibility(visible = tools,
+                enter = androidx.compose.animation.fadeIn(tween(Motion.quick)),
+                exit = androidx.compose.animation.fadeOut(tween(Motion.press))) {
+                Column(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = Metrics.gap)) {
+                    MenuRow("Поиск сообщений", { tools = false; lookup = "search" }, icon = Symbol.Search)
+                    MenuRow("Отложенные сообщения", { tools = false; lookup = "delayed" }, icon = Symbol.Clock)
+                    if (state.chat.canWriteMessages()) MenuRow("Создать опрос", {
+                        tools = false; pollEditor = true
+                    }, enabled = canPublish, icon = Symbol.Poll)
+                    DividerLine()
+                }
+            }
             state.chat.pinnedMessage?.let { pin ->
-                Row(Modifier.fillMaxWidth().background(Color(0xFF24211D)).padding(horizontal = 12.dp),
+                Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     BasicText("Закреплено · ${pin.text}", Modifier.weight(1f).clickable {
                         if (state.messages.any { it.id == pin.id }) jumpToMessage(pin.id) else lookup = pin.id
-                    }.padding(vertical = 10.dp), style = TextStyle(color = conversationGold, fontSize = 14.sp),
+                    }.padding(vertical = 10.dp), style = uiStyle(color = Palette.ink, fontSize = 14.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (canReact) FeatureButton("×", hint = "Открепить сообщение") { unpin = true }
+                    if (canReact) IconControl(Symbol.Close, "Открепить сообщение") { clearActions(); unpin = true }
                 }
             }
 
-            if (connection != Connection.Ready) {
-                BasicText(connection.title, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp),
-                    style = TextStyle(color = conversationGold, fontSize = 12.sp))
-            }
-
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(Color(0xFF302820))
-            )
-
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            ) {
-                ConversationBackdrop()
+            Box(Modifier.weight(1f).fillMaxWidth()
+                .pointerInput(hasActions, tools) {
+                    if (hasActions || tools) {
+                        detectTapGestures { clearActions() }
+                    }
+                }) {
                 when (state.status) {
                     ConversationStatus.Loading -> {
                         BasicText(
                             "Загрузка сообщений...",
                             modifier = Modifier.align(Alignment.Center),
-                            style = TextStyle(
-                                color = conversationMuted,
+                            style = uiStyle(
+                                color = Palette.muted,
                                 fontSize = 15.sp
                             )
                         )
@@ -599,8 +347,8 @@ internal fun ConversationScreen(
                         ) {
                             BasicText(
                                 state.error ?: "Ошибка загрузки",
-                                style = TextStyle(
-                                    color = conversationMuted,
+                                style = uiStyle(
+                                    color = Palette.muted,
                                     fontSize = 15.sp
                                 )
                             )
@@ -613,8 +361,8 @@ internal fun ConversationScreen(
                                         onClick = onRetry
                                     )
                                     .padding(12.dp),
-                                style = TextStyle(
-                                    color = conversationGold,
+                                style = uiStyle(
+                                    color = Palette.ink,
                                     fontSize = 16.sp
                                 )
                             )
@@ -626,86 +374,57 @@ internal fun ConversationScreen(
                             BasicText(
                                 "Нет сообщений",
                                 modifier = Modifier.align(Alignment.Center),
-                                style = TextStyle(
-                                    color = conversationMuted,
+                                style = uiStyle(
+                                    color = Palette.muted,
                                     fontSize = 15.sp
                                 )
                             )
                         } else {
                             LazyColumn(
-                                state = listState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .alpha(
-                                        if (initialScrollDone) 1f else 0f
-                                    ),
-                                contentPadding = PaddingValues(
-                                    horizontal = 12.dp,
-                                    vertical = 14.dp
-                                ),
-                                verticalArrangement =
-                                    Arrangement.spacedBy(6.dp)
+                                state = listState, reverseLayout = true,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = Metrics.inset),
+                                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)
                             ) {
-                                itemsIndexed(
-                                    items = state.messages,
-                                    key = { _, message -> message.id }
-                                ) { index, message ->
-
-                                    val day = messageDay(message.time)
-
-                                    val previousDay =
-                                        state.messages
-                                            .getOrNull(index - 1)
-                                            ?.let {
-                                                messageDay(it.time)
-                                            }
-
-                                    Column(
-                                        Modifier.fillMaxWidth().animateItem(fadeInSpec = tween(175),
-                                            placementSpec = tween(195), fadeOutSpec = tween(105))
-                                    ) {
-                                        if (
-                                            day != null &&
-                                            (
-                                                index == 0 ||
-                                                day != previousDay
-                                            )
-                                        ) {
-                                            ConversationDateSeparator(day)
-                                        }
-
+                                itemsIndexed(timeline, key = { _, item -> item.id }) { index, message ->
+                                    val previous = timeline.getOrNull(index + 1)
+                                    val next = timeline.getOrNull(index - 1)
+                                    val day = remember(message.time) { messageDay(message.time) }
+                                    val firstOfDay = day != null && day != remember(previous?.time) { messageDay(previous?.time) }
+                                    val above = remember(previous, message, group) { sameMessageRun(previous, message, group) }
+                                    val below = remember(next, message, group) { sameMessageRun(message, next, group) }
+                                    Column(Modifier.fillMaxWidth()) {
+                                        if (firstOfDay && day != null) ConversationDateSeparator(day)
+                                        else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
-                                message = message, chat = state.chat, catalog = catalog,
-                                onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
-                                onDetails = { details = message },
-                                selected = message.id in selectedIds,
-                                selectionMode = selected.isNotEmpty(),
-                                onSelect = { toggleSelected(message.id) },
-                                onMenu = if (screenActive && !message.removed) {{ menuId = message.id }} else null,
-                                onSwipeReply = if (screenActive && selected.isEmpty() &&
-                                    messageActionRights(state.chat, message).reply) {{ onReply(message) }} else null,
-                                onQuote = message.link?.takeIf {
-                                    it.kind == mica.network.MessageLinkKind.Reply &&
-                                        (it.chatId == null || it.chatId.toString() == state.chat.id)
-                                }?.messageId?.toString()?.let { id -> { jumpToMessage(id) } },
-                                fileTransfers = fileTransfers
-                                    .filterKeys {
-                                        it.chatId == state.chat.id &&
-                                        it.messageId == message.id
-                                    }
-                                    .mapKeys { it.key.fileId },
-                                onFileAction =
-                                    if (screenActive) {
-                                        { attachment ->
-                                            onFileDownload(
-                                                message.id,
-                                                attachment
-                                            )
-                                        }
-                                    } else {
-                                        null
-                                    }
-                            )
+                                            message = message, chat = state.chat, catalog = catalog,
+                                            joinedAbove = above, joinedBelow = below,
+                                            onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
+                                            onDetails = { clearActions(); details = message },
+                                            selected = message.id in selectedIds || menuMessage?.id == message.id,
+                                            selectionMode = selected.isNotEmpty(),
+                                            onSelect = { toggleSelected(message.id) },
+                                            onMenu = if (screenActive && !message.removed) {{
+                                                val show = menuId != message.id
+                                                focusManager.clearFocus()
+                                                keyboard?.hide()
+                                                clearActions()
+                                                if (show) menuId = message.id
+                                            }} else null,
+                                            onSwipeReply = if (screenActive && selected.isEmpty() &&
+                                                messageActionRights(state.chat, message).reply) {{
+                                                    clearActions()
+                                                    onReply(message)
+                                                }} else null,
+                                            onQuote = message.link?.takeIf {
+                                                it.kind == mica.network.MessageLinkKind.Reply &&
+                                                    (it.chatId == null || it.chatId.toString() == state.chat.id)
+                                            }?.messageId?.toString()?.let { id -> { jumpToMessage(id) } },
+                                            fileTransfers = transfers[message.id].orEmpty(),
+                                            onFileAction = if (screenActive && selected.isEmpty()) { attachment ->
+                                                onFileDownload(message.id, attachment)
+                                            } else null
+                                        )
                                     }
                                 }
                             }
@@ -715,8 +434,8 @@ internal fun ConversationScreen(
                                     modifier = Modifier
                                         .align(Alignment.TopCenter)
                                         .padding(top = 8.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(Color(0xEE242424))
+                                        .clip(Metrics.shape)
+                                        .background(Palette.control)
                                         .padding(
                                             horizontal = 12.dp,
                                             vertical = 8.dp
@@ -731,8 +450,8 @@ internal fun ConversationScreen(
                                             modifier = Modifier.clickable(
                                                 onClick = onLoadOlder
                                             ),
-                                            style = TextStyle(
-                                                color = conversationGold,
+                                            style = uiStyle(
+                                                color = Palette.ink,
                                                 fontSize = 13.sp
                                             )
                                         )
@@ -740,66 +459,14 @@ internal fun ConversationScreen(
                                 }
                             }
 
-                            if (showScrollDown && initialScrollDone) {
-                                Box(
-                                    Modifier
-                                        .align(Alignment.BottomEnd)
-                                        .padding(16.dp)
-                                        .size(46.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF302820))
-                                        .border(
-                                            1.dp,
-                                            Color(0xFF51402C),
-                                            CircleShape
-                                        )
-                                        .semantics {
-                                            contentDescription =
-                                                "К последнему сообщению"
-                                        }
-                                        .clickable(role = Role.Button) {
-                                            scope.launch {
-                                                val last = listState
-                                                    .layoutInfo.totalItemsCount - 1
-
-                                                if (last >= 0) {
-                                                    listState.scrollToItem(last)
-                                                }
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Canvas(Modifier.size(21.dp)) {
-                                        val stroke = 2.dp.toPx()
-
-                                        drawLine(
-                                            color = conversationGold,
-                                            start = Offset(
-                                                size.width * 0.22f,
-                                                size.height * 0.38f
-                                            ),
-                                            end = Offset(
-                                                size.width * 0.50f,
-                                                size.height * 0.66f
-                                            ),
-                                            strokeWidth = stroke,
-                                            cap = StrokeCap.Round
-                                        )
-
-                                        drawLine(
-                                            color = conversationGold,
-                                            start = Offset(
-                                                size.width * 0.50f,
-                                                size.height * 0.66f
-                                            ),
-                                            end = Offset(
-                                                size.width * 0.78f,
-                                                size.height * 0.38f
-                                            ),
-                                            strokeWidth = stroke,
-                                            cap = StrokeCap.Round
-                                        )
+                            if (showScrollDown) {
+                                Control("К последнему сообщению", {
+                                    scope.launch {
+                                        if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
+                                        else listState.animateScrollToItem(0)
                                     }
+                                }, Modifier.align(Alignment.BottomEnd).padding(Metrics.inset), framed = true, shape = Metrics.pill) {
+                                    LineIcon(Symbol.Down)
                                 }
                             }
                         }
@@ -807,7 +474,54 @@ internal fun ConversationScreen(
                 }
             }
 
-            if (
+            details?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
+            if (pinTarget != null || unpin) {
+                val dismiss = { pinTarget = null; unpin = false }
+                ActionPanel(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", dismiss) {
+                    BasicText("Изменение видно участникам чата.", style = uiStyle(color = Palette.muted))
+                    if (unpin) MessageActionText("Открепить", { onPin(null, false); dismiss() }, enabled = canReact)
+                    else {
+                        MessageActionText("Закрепить без уведомления", { onPin(pinTarget, false); dismiss() }, enabled = canReact)
+                        MessageActionText("Закрепить и уведомить", { onPin(pinTarget, true); dismiss() }, enabled = canReact)
+                    }
+                }
+            }
+            packId?.let { id ->
+                StickerPicker(catalog, state.chat, emptyList(), id, canPublish,
+                    insert = { packId = null; onDraftChange(state.draft + it) },
+                    send = { packId = null; onSendSticker(it) }, dismiss = { packId = null })
+            }
+
+            menuMessage?.let { message ->
+                val rights = messageActionRights(state.chat, message)
+                MessageContextMenu(
+                    rights, reactions = message.extras.reactions,
+                    onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
+                    onDetails = { details = message },
+                    pinned = state.chat.pinnedMessage?.id == message.id,
+                    onPin = if (canReact) {{
+                        if (state.chat.pinnedMessage?.id == message.id) unpin = true else pinTarget = message
+                    }} else null,
+                    onPack = message.extras.sticker?.setId?.let { id -> { packId = id } },
+                    onDismiss = { menuId = null }, onReply = { onReply(message) },
+                    onCopy = { copyMessages(listOf(message)) }, onForward = { forward = listOf(message) },
+                    onEdit = { onEdit(message) }, onDelete = { deleting = listOf(message) },
+                    onSelect = { toggleSelected(message.id) }
+                )
+            }
+
+            if (deleting.isNotEmpty()) {
+                DeleteMessagesPanel(
+                    deleting.size, deleting.all { messageActionRights(state.chat, it).deleteForEveryone },
+                    onDismiss = { deleting = emptyList() }
+                ) { forEveryone ->
+                    onDeleteMessages(deleting, forEveryone)
+                    deleting = emptyList()
+                    selectedIds = emptySet()
+                }
+            }
+
+            if (!hasActions && selected.isEmpty() &&
                 state.status == ConversationStatus.Ready &&
                 state.chat.kind in setOf(
                     mica.network.ChatKind.DIALOG,
@@ -823,8 +537,8 @@ internal fun ConversationScreen(
                                 horizontal = 16.dp,
                                 vertical = 5.dp
                             ),
-                        style = TextStyle(
-                            color = Color(0xFFE0A58D),
+                        style = uiStyle(
+                            color = Palette.danger,
                             fontSize = 12.sp
                         )
                     )
@@ -842,15 +556,14 @@ internal fun ConversationScreen(
                                 horizontal = 16.dp,
                                 vertical = 8.dp
                             ),
-                        style = TextStyle(
-                            color = conversationGold,
+                        style = uiStyle(
+                            color = Palette.ink,
                             fontSize = 13.sp
                         )
                     )
                 }
 
-                val draftBytes =
-                    state.draft.toByteArray(Charsets.UTF_8).size
+                val draftBytes = remember(state.draft) { state.draft.toByteArray(Charsets.UTF_8).size }
 
                 if (draftBytes > 4096) {
                     BasicText(
@@ -861,8 +574,8 @@ internal fun ConversationScreen(
                                 horizontal = 16.dp,
                                 vertical = 5.dp
                             ),
-                        style = TextStyle(
-                            color = Color(0xFFE0A58D),
+                        style = uiStyle(
+                            color = Palette.danger,
                             fontSize = 12.sp
                         )
                     )
@@ -906,23 +619,24 @@ internal fun ConversationScreen(
                             BasicText(
                                 if (uploadProgress.processing) "Обработка документа… ($percent%)"
                                 else "Загрузка вложений… $percent%",
-                                style = TextStyle(color = conversationMuted, fontSize = 13.sp)
+                                style = uiStyle(color = Palette.muted, fontSize = 13.sp)
                             )
                             Box(Modifier.fillMaxWidth().padding(top = 4.dp).height(3.dp)
-                                .background(outgoingSurface)) {
+                                .background(Palette.control)) {
                                 Box(Modifier.fillMaxWidth(uploadProgress.fraction.coerceIn(0f, 1f))
-                                    .fillMaxHeight().background(conversationGold))
+                                    .fillMaxHeight().background(Palette.ink))
                             }
                         }
                         BasicText(
                             "Отменить",
                             modifier = Modifier.clickable(enabled = screenActive, role = Role.Button,
                                 onClick = onCancelUpload).padding(8.dp),
-                            style = TextStyle(color = conversationGold, fontSize = 14.sp)
+                            style = uiStyle(color = Palette.ink, fontSize = 14.sp)
                         )
                     }
                 }
 
+                DividerLine()
                 state.editing?.let {
                     MessageComposerMode("Редактирование", it.quoteText(), onCancelMode)
                 }
@@ -947,7 +661,10 @@ internal fun ConversationScreen(
                     marks = state.marks,
                     onMarks = onMarks,
                     catalog = catalog,
-                    recent = state.messages.asReversed().mapNotNull { it.extras.sticker }.distinctBy { it.id }.take(40),
+                    recent = remember(state.messages) {
+                        state.messages.asReversed().asSequence().mapNotNull { it.extras.sticker }
+                            .distinctBy { it.id }.take(40).toList()
+                    },
                     onSendSticker = onSendSticker,
                     stickersAllowed = connection == Connection.Ready && !state.loadingOlder && state.chat.canWriteMessages(),
                     onTextChange = onDraftChange,
@@ -1004,6 +721,8 @@ private fun ConversationBubble(
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
     selected: Boolean,
+    joinedAbove: Boolean,
+    joinedBelow: Boolean,
     selectionMode: Boolean,
     onSelect: () -> Unit,
     onMenu: (() -> Unit)?,
@@ -1016,47 +735,49 @@ private fun ConversationBubble(
     val maxBubble = (LocalConfiguration.current.screenWidthDp.dp * if (selectionMode) .71f else .81f).coerceAtMost(490.dp)
     val plainSticker = message.extras.sticker != null && message.text.isNullOrBlank() && message.link == null
     val tint by animateColorAsState(
-        if (selected) Color(0xFF655033) else if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
-        else if (outgoing) outgoingSurface else incomingSurface, tween(150), label = "Message selection")
+        if (selected) Palette.hover else if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
+        else if (outgoing) Palette.hover else Palette.control, tween(Motion.normal), label = "Message selection")
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
-    val slide by animateFloatAsState(drag, tween(if (drag == 0f) 180 else 45), label = "Swipe reply")
+    val returning = remember(message.id) { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    fun release() {
+        val from = drag
+        scope.launch {
+            returning.snapTo(from)
+            drag = 0f
+            returning.animateTo(0f, tween(Motion.quick))
+        }
+    }
     val latestReply by rememberUpdatedState(onSwipeReply)
 
-    val shape = RoundedCornerShape(
-        topStart = 17.dp,
-        topEnd = 17.dp,
-        bottomStart = if (outgoing) 17.dp else 4.dp,
-        bottomEnd = if (outgoing) 4.dp else 17.dp
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement =
-            if (outgoing) Arrangement.End
-            else Arrangement.Start
-    ) {
-        if (selectionMode && !message.removed) {
-            BasicText(
-                if (selected) "●" else "○",
-                Modifier.semantics { this.selected = selected }
-                    .clickable(role = Role.Checkbox, onClick = onSelect).padding(8.dp),
-                style = TextStyle(color = conversationGold, fontSize = 17.sp)
-            )
+    val shape = remember(outgoing, joinedAbove, joinedBelow) { bubbleShape(outgoing, joinedAbove, joinedBelow) }
+    val selectRow = if (selectionMode && !message.removed) Modifier
+        .semantics { this.selected = selected }.clickable(role = Role.Checkbox, onClick = onSelect) else Modifier
+    Row(Modifier.fillMaxWidth().then(selectRow), verticalAlignment = Alignment.CenterVertically) {
+        if (selectionMode) {
+            Box(Modifier.width(32.dp).heightIn(min = Metrics.touch), contentAlignment = Alignment.CenterStart) {
+                if (!message.removed) Box(Modifier.size(20.dp).clip(Metrics.pill)
+                    .background(if (selected) Palette.ink else Color.Transparent)
+                    .border(1.dp, if (selected) Palette.ink else Palette.muted, Metrics.pill),
+                    contentAlignment = Alignment.Center) {
+                    if (selected) LineIcon(Symbol.Check, 15.dp, Palette.canvas)
+                }
+            }
         }
+        if (outgoing) Spacer(Modifier.weight(1f))
         val gesture = if (onSwipeReply == null) Modifier else Modifier.pointerInput(message.id) {
             var distance = 0f
             detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
                 if (distance > 56.dp.toPx()) latestReply?.invoke()
-                drag = 0f
-            }, onDragCancel = { drag = 0f }) { change, amount ->
+                release()
+            }, onDragCancel = { release() }) { change, amount ->
                 distance = (distance + amount).coerceIn(0f, 84.dp.toPx())
                 drag = distance * .7f
                 change.consume()
             }
         }
         val actions = when {
-            selectionMode && !message.removed -> Modifier.clickable(onClick = onSelect)
+            selectionMode -> Modifier
             onMenu != null -> Modifier.combinedClickable(
                 onClick = onMenu, onLongClickLabel = "Действия с сообщением", onLongClick = onMenu,
                 onDoubleClick = onReact?.let { react -> { react("👍") } }
@@ -1066,75 +787,40 @@ private fun ConversationBubble(
         Column(
             Modifier
                 .widthIn(min = 62.dp, max = maxBubble)
-                .graphicsLayer { translationX = slide }
+                .graphicsLayer { translationX = if (drag != 0f) drag else returning.value }
+                .then(if (!joinedBelow && !plainSticker) Modifier.bubbleTail(outgoing, tint) else Modifier)
                 .clip(shape)
                 .then(gesture)
                 .then(actions)
                 .background(tint)
-                .animateContentSize(tween(160))
+                .then(if (selected) Modifier.border(Metrics.hairline, Palette.muted, shape) else Modifier)
                 .padding(
                     horizontal = 12.dp,
                     vertical = 7.dp
                 )
         ) {
-            if (chat.kind == mica.network.ChatKind.GROUP && !message.outgoing && !message.removed)
+            if (!joinedAbove && chat.kind == mica.network.ChatKind.GROUP && !message.outgoing && !message.removed)
                 message.senderId?.let { id ->
                     BasicText(chat.members[id]?.takeIf(String::isNotBlank) ?: "ID $id",
-                        style = TextStyle(color = conversationGold, fontSize = 13.sp))
+                        style = uiStyle(color = Palette.ink, fontSize = 13.sp))
                 }
             val messageLink = message.link
 
-            if (
-                !message.removed &&
-                messageLink != null
-            ) {
-
-                val linkTitle = when (
-                    messageLink.kind
-                ) {
-
-                    mica.network.MessageLinkKind.Forward ->
-                        "Пересланное сообщение"
-
-                    mica.network.MessageLinkKind.Reply ->
-                        "Ответ на сообщение"
+            if (!message.removed && messageLink != null) {
+                val isReply = messageLink.kind == mica.network.MessageLinkKind.Reply
+                val title = if (isReply) messageLink.sourceName ?: "Ответ на сообщение" else "Пересланное сообщение"
+                val detail = if (isReply) messageLink.previewText else messageLink.sourceName
+                Row(Modifier.width(IntrinsicSize.Max).height(IntrinsicSize.Min)
+                    .clip(Metrics.compact).background(if (outgoing) Palette.line else Palette.hover)
+                    .clickable(enabled = onQuote != null && !selectionMode) { onQuote?.invoke() }) {
+                    Spacer(Modifier.width(3.dp).fillMaxHeight().background(Palette.muted))
+                    Column(Modifier.padding(horizontal = 9.dp, vertical = 5.dp)) {
+                        BasicText(title, style = Type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (!detail.isNullOrBlank()) BasicText(detail, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                            style = Type.secondary.copy(color = Palette.ink))
+                    }
                 }
-
-                BasicText(
-                    text = linkTitle,
-                    modifier = Modifier.clickable(enabled = onQuote != null && !selectionMode) { onQuote?.invoke() },
-                    style = TextStyle(
-                        color = conversationGold,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                )
-
-                val detail = when (
-                    messageLink.kind
-                ) {
-
-                    mica.network.MessageLinkKind.Forward ->
-                        messageLink.sourceName
-
-                    mica.network.MessageLinkKind.Reply ->
-                        messageLink.previewText
-                }
-
-                if (!detail.isNullOrBlank()) {
-
-                    BasicText(
-                        text = detail,
-                        modifier = Modifier.clickable(enabled = onQuote != null && !selectionMode) { onQuote?.invoke() },
-                        maxLines = 2,
-                        style = TextStyle(
-                            color = conversationMuted,
-                            fontSize = 13.sp
-                        )
-                    )
-                }
-
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(Metrics.small))
             }
 
             val poll = message.extras.poll?.takeUnless { message.removed }
@@ -1180,18 +866,15 @@ private fun ConversationBubble(
             }
 
             val inlineTime = !message.removed && !message.edited && !message.text.isNullOrBlank() &&
-                message.text.length <= 19 && '\n' !in message.text && message.extras.marks.isEmpty() &&
-                message.extras.reactions.counts.isEmpty() && !message.hasAttachments && message.link == null
+                message.extras.marks.isEmpty() && message.extras.reactions.counts.isEmpty() &&
+                !message.hasAttachments && !message.text.contains("http", ignoreCase = true)
             if (inlineTime) {
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Box(Modifier.weight(1f, fill = false)) { RichMessage(message.text.orEmpty(), emptyList(), !selectionMode) }
-                    MessageStamp(message, Modifier.padding(start = 9.dp))
-                }
+                StampedText(message.text.orEmpty()) { MessageStamp(message, Modifier) }
             } else if (content != null) {
                 if (!message.removed && !message.text.isNullOrBlank()) {
                     RichMessage(content, message.extras.marks, !selectionMode)
                 } else {
-                    BasicText(content, style = TextStyle(color = if (message.removed) conversationMuted else conversationInk,
+                    BasicText(content, style = uiStyle(color = if (message.removed) Palette.muted else Palette.ink,
                         fontSize = 16.sp, lineHeight = 22.sp))
                 }
             }
@@ -1206,8 +889,8 @@ private fun ConversationBubble(
 
                 BasicText(
                     "Вложение",
-                    style = TextStyle(
-                        color = conversationGold,
+                    style = uiStyle(
+                        color = Palette.ink,
                         fontSize = 13.sp
                     )
                 )
@@ -1225,10 +908,12 @@ private fun MessageStamp(message: ConversationMessage, modifier: Modifier) {
     if (time.isBlank()) return
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         BasicText(if (message.edited && !message.removed) "изменено · $time" else time,
-            style = TextStyle(color = if (message.outgoing) Color(0xFFD5B886) else conversationMuted, fontSize = 11.sp))
+            style = uiStyle(color = Palette.muted, fontSize = 11.sp))
         if (message.outgoing && !message.removed) MessageAcceptedIndicator()
     }
 }
+
+private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
 
 private fun conversationTime(timestamp: Long?): String {
     if (timestamp == null || timestamp <= 0) return ""
@@ -1236,45 +921,12 @@ private fun conversationTime(timestamp: Long?): String {
     return runCatching {
         Instant.ofEpochMilli(timestamp)
             .atZone(ZoneId.systemDefault())
-            .format(DateTimeFormatter.ofPattern("HH:mm"))
+            .format(timeFormat)
     }.getOrDefault("")
 }
 
 @Composable
-private fun HistoryLoadingIndicator() {
-    val transition =
-        androidx.compose.animation.core.rememberInfiniteTransition(
-            label = "history-loading"
-        )
-
-    val angle by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec =
-            androidx.compose.animation.core.infiniteRepeatable(
-                animation =
-                    androidx.compose.animation.core.tween(
-                        durationMillis = 850,
-                        easing =
-                            androidx.compose.animation.core.LinearEasing
-                    )
-            ),
-        label = "history-angle"
-    )
-
-    Canvas(Modifier.size(19.dp)) {
-        drawArc(
-            color = conversationGold,
-            startAngle = angle,
-            sweepAngle = 260f,
-            useCenter = false,
-            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                width = 2.dp.toPx(),
-                cap = StrokeCap.Round
-            )
-        )
-    }
-}
+private fun HistoryLoadingIndicator() = MicaLoadingIndicator(diameter = 22.dp)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
@@ -1303,7 +955,12 @@ private fun MessageComposer(
     SideEffect { if (field.text != text) field = value }
     var picker by remember(draftKey) { mutableStateOf(false) }
     var deliveryOpen by remember(draftKey) { mutableStateOf(false) }
-    if (deliveryOpen) DeliveryDialog(onOptions) { deliveryOpen = false }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    if (deliveryOpen) {
+        DeliveryDialog(onOptions) { deliveryOpen = false }
+        return
+    }
     if (!sending && members.isNotEmpty() && value.selection.collapsed) {
         val cursor = value.selection.start
         val prefix = text.take(cursor)
@@ -1321,6 +978,96 @@ private fun MessageComposer(
             }
         }
     }
+    val toolbar = remember(draftKey) { ComposerToolbar() }
+    if (!sending && !picker) {
+        toolbar.Actions()
+        FormatBar(value, marks, onMarks)
+    }
+    val canSend = sendingEnabled
+    val sendColor by animateColorAsState(if (canSend) Palette.ink else Palette.disabled,
+        tween(Motion.quick), label = "Send color")
+    Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = Metrics.small, vertical = 6.dp),
+        verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(Metrics.small)) {
+        AttachmentButton(enabled = attachmentEnabled, onClick = { picker = false; onOpenAttachments() })
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalTextToolbar provides toolbar) {
+            BasicTextField(
+                value = value,
+                onValueChange = {
+                    if (it.text.length <= 4096) {
+                        field = it
+                        if (it.text != text) onTextChange(it.text)
+                    }
+                },
+                visualTransformation = remember(marks) {
+                    if (marks.isEmpty()) androidx.compose.ui.text.input.VisualTransformation.None
+                    else androidx.compose.ui.text.input.VisualTransformation {
+                        androidx.compose.ui.text.input.TransformedText(styledMessage(it.text, marks),
+                            androidx.compose.ui.text.input.OffsetMapping.Identity)
+                    }
+                },
+                readOnly = sending,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = Metrics.touch, max = 140.dp),
+                textStyle = Type.body,
+                cursorBrush = SolidColor(Palette.ink),
+                singleLine = false,
+                maxLines = 6,
+                keyboardOptions = KeyboardOptions(
+                    imeAction = ImeAction.Default
+                ),
+                decorationBox = { field ->
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(
+                                horizontal = Metrics.small,
+                                vertical = 11.dp
+                            ),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (text.isEmpty()) {
+                            BasicText(
+                                "Сообщение",
+                                style = uiStyle(
+                                    color = Palette.muted,
+                                    fontFamily = Type.inter, fontSize = 16.sp
+                                )
+                            )
+                        }
+
+                        field()
+                    }
+                }
+            )
+
+        }
+        if (!sending) IconControl(if (picker) Symbol.Close else Symbol.Smile, "Эмодзи и стикеры") {
+            focus.clearFocus()
+            keyboard?.hide()
+            picker = !picker
+        }
+        Box(
+            modifier = Modifier
+                .size(Metrics.touch)
+                .clip(Metrics.pill)
+                .background(if (canSend) Palette.hover else Color.Transparent)
+                .semantics {
+                    contentDescription = "Отправить сообщение"
+                }
+                .combinedClickable(
+                    enabled = canSend,
+                    role = Role.Button,
+                    onLongClickLabel = "Параметры отправки",
+                    onLongClick = if (draftKey.second == null) {{ picker = false; focus.clearFocus(); keyboard?.hide(); deliveryOpen = true }} else null,
+                    onClick = onSend
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (sending) HistoryLoadingIndicator()
+            else LineIcon(if (draftKey.second != null) Symbol.Check else Symbol.Send, color = sendColor)
+        }
+    }
     if (picker) StickerPicker(catalog, chat, recent, null, stickersAllowed && attachmentEnabled,
         insert = { emoji ->
             val start = value.selection.min
@@ -1331,142 +1078,9 @@ private fun MessageComposer(
             }
             picker = false
         }, send = { picker = false; onSendSticker(it) }, dismiss = { picker = false })
-    val canSend = sendingEnabled
-    val sendColor by animateColorAsState(if (canSend) conversationGold else Color(0xFF29292B),
-        tween(180), label = "Send color")
-    val scale by animateFloatAsState(if (canSend) 1f else .91f, tween(160), label = "Send scale")
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(conversationBackground)
-            .padding(
-                horizontal = 10.dp,
-                vertical = 8.dp
-            ),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        AttachmentButton(
-            modifier = Modifier.padding(bottom = 2.dp),
-            enabled = attachmentEnabled,
-            onClick = onOpenAttachments
-        )
-
-        if (!sending) SmileButton { picker = true }
-        BasicTextField(
-            value = value,
-            onValueChange = {
-                if (it.text.length <= 4096) {
-                    field = it
-                    if (it.text != text) onTextChange(it.text)
-                }
-            },
-            visualTransformation = androidx.compose.ui.text.input.VisualTransformation {
-                androidx.compose.ui.text.input.TransformedText(styledMessage(it.text, marks),
-                    androidx.compose.ui.text.input.OffsetMapping.Identity)
-            },
-            readOnly = sending,
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp, max = 148.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Color(0xFF242424))
-                .border(
-                    1.dp,
-                    Color(0xFF39332C),
-                    RoundedCornerShape(24.dp)
-                ),
-            textStyle = TextStyle(
-                color = conversationInk,
-                fontSize = 16.sp,
-                lineHeight = 22.sp
-            ),
-            cursorBrush = SolidColor(conversationGold),
-            singleLine = false,
-            maxLines = 6,
-            keyboardOptions = KeyboardOptions(
-                imeAction = ImeAction.Default
-            ),
-            decorationBox = { field ->
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(
-                            horizontal = 17.dp,
-                            vertical = 13.dp
-                        ),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (text.isEmpty()) {
-                        BasicText(
-                            "Сообщение",
-                            style = TextStyle(
-                                color = conversationMuted,
-                                fontSize = 16.sp
-                            )
-                        )
-                    }
-
-                    field()
-                }
-            }
-        )
-
-        Box(
-            modifier = Modifier
-                .size(48.dp)
-                .clip(CircleShape)
-                .graphicsLayer { scaleX = scale; scaleY = scale }
-                .background(sendColor, CircleShape)
-                .semantics {
-                    contentDescription = "Отправить сообщение"
-                }
-                .combinedClickable(
-                    enabled = canSend,
-                    role = Role.Button,
-                    onLongClickLabel = "Параметры отправки",
-                    onLongClick = if (draftKey.second == null) {{ deliveryOpen = true }} else null,
-                    onClick = onSend
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (sending) {
-                HistoryLoadingIndicator()
-            } else Canvas(Modifier.size(23.dp)) {
-                val arrow = Path().apply {
-                    moveTo(
-                        size.width * 0.08f,
-                        size.height * 0.12f
-                    )
-                    lineTo(
-                        size.width * 0.94f,
-                        size.height * 0.50f
-                    )
-                    lineTo(
-                        size.width * 0.08f,
-                        size.height * 0.88f
-                    )
-                    lineTo(
-                        size.width * 0.28f,
-                        size.height * 0.50f
-                    )
-                    close()
-                }
-
-                drawPath(
-                    path = arrow,
-                    color = if (canSend)
-                        Color(0xFF251B10)
-                    else
-                        Color(0xFF80715E)
-                )
-            }
-        }
-    }
 }
 
-private fun messageDay(
+internal fun messageDay(
     timestamp: Long?
 ): LocalDate? {
     if (timestamp == null || timestamp <= 0) {
@@ -1525,17 +1139,15 @@ private fun ConversationDateSeparator(
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xFF292622))
                 .padding(
                     horizontal = 14.dp,
                     vertical = 5.dp
                 )
         ) {
             BasicText(
-                text = conversationDateLabel(day),
-                style = TextStyle(
-                    color = conversationMuted,
+                text = remember(day) { conversationDateLabel(day) },
+                style = uiStyle(
+                    color = Palette.muted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
                 )
@@ -1556,7 +1168,7 @@ private fun MessageAcceptedIndicator() {
         val stroke = 1.6.dp.toPx()
 
         drawLine(
-            color = conversationGold,
+            color = Palette.ink,
             start = Offset(
                 size.width * 0.12f,
                 size.height * 0.52f
@@ -1570,7 +1182,7 @@ private fun MessageAcceptedIndicator() {
         )
 
         drawLine(
-            color = conversationGold,
+            color = Palette.ink,
             start = Offset(
                 size.width * 0.40f,
                 size.height * 0.80f

@@ -25,6 +25,7 @@ class OfflineInstrumentation : Instrumentation() {
     override fun onStart() {
         when (galleryMode) {
             "fixture" -> return GalleryScenario(this).run()
+            "workspace" -> return MessageActionsScenario(this).run(workspace = true)
             "chat-tools" -> return MessageActionsScenario(this).run(extended = true)
             "message-actions" -> return MessageActionsScenario(this).run()
             "reconnect" -> return ReconnectionScenario(this).run()
@@ -75,6 +76,7 @@ class OfflineInstrumentation : Instrumentation() {
             check(operations.drop(5).take(2) == listOf(6, 19))
             click("Меню")
             click("Сбросить сессию")
+            click("Подтвердить сброс")
             waitFor("Номер телефона")
             check(storage.load() == null)
             failureMode.set(1)

@@ -10,9 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import mica.network.ChatAttachment
@@ -259,8 +257,8 @@ private fun AttachmentPlaceholder(
     ) {
         BasicText(
             text = title,
-            style = TextStyle(
-                color = Color(0xFFC7BDB4),
+            style = uiStyle(
+                color = Palette.muted,
                 fontSize = 13.sp
             )
         )

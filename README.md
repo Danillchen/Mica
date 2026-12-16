@@ -6,7 +6,7 @@ Mimp includes a Compose messenger and a Kotlin/JVM console client. The app uses 
 
 [Android app and messaging guide (Русский)](android/README.md) · [Development history](PROJECT_STATUS.md)
 
-The current build adds formatted text, individual code copying, emoji reactions, stickers, group mentions, pinning, message search, polls and delivery options. These flows use synthetic test data. See the Android guide for coverage and limitations.
+Beta 2 introduces a monochrome interface with grouped messages, an inline action panel and swipe gestures for pinning chats and replying. Mimp supports formatted text, individual code copying, emoji reactions, stickers, group mentions, pinning, message search, polls and delivery options. These flows use synthetic test data. See the Android guide for coverage and limitations.
 
 ## Project layout
 

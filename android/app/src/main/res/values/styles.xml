@@ -1,7 +1,17 @@
 <resources>
     <style name="MicaTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#100E0B</item>
+        <item name="android:windowBackground">#080808</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <style name="MimpDialog" parent="android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/mimp_dialog</item>
+        <item name="android:windowElevation">0dp</item>
+        <item name="android:colorBackground">#111111</item>
+        <item name="android:colorAccent">#E6E6E6</item>
+        <item name="android:colorPrimary">#191919</item>
+        <item name="android:textColorPrimary">#E6E6E6</item>
+        <item name="android:textColorSecondary">#909090</item>
+        <item name="android:fontFamily">@font/jetbrains_mono_regular</item>
     </style>
 </resources>

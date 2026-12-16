@@ -2,38 +2,28 @@ package mica.android
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import mica.network.ChatAttachment
 
-private val viewerGold =
-    Color(0xFFF1C67B)
 
-private val viewerMuted =
-    Color(0xFFC7BDB4)
 
 private enum class ViewerLoadState {
     Loading,
@@ -75,9 +65,7 @@ internal fun PhotoViewer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Color.Black.copy(alpha = 0.42f)
-                )
+                .background(Palette.canvas)
         ) {
 
             HorizontalPager(
@@ -131,11 +119,9 @@ internal fun PhotoViewer(
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)
-                            .clip(CircleShape)
+                            .clip(Metrics.shape)
                             .background(
-                                Color.Black.copy(
-                                    alpha = 0.38f
-                                )
+                                Palette.scrim
                             )
                             .padding(
                                 horizontal = 18.dp,
@@ -148,8 +134,8 @@ internal fun PhotoViewer(
                         BasicText(
                             text =
                                 "${pagerState.currentPage + 1} из ${photos.size}",
-                            style = TextStyle(
-                                color = Color.White,
+                            style = uiStyle(
+                                color = Palette.ink,
                                 fontSize = 14.sp
                             )
                         )
@@ -280,7 +266,7 @@ internal fun ViewerImage(
 
                     MicaLoadingIndicator(
                         diameter = 44.dp,
-                        color = viewerGold
+                        color = Palette.ink
                     )
                 }
 
@@ -298,17 +284,17 @@ internal fun ViewerImage(
                         BasicText(
                             text =
                                 "Не удалось загрузить фото",
-                            style = TextStyle(
-                                color = viewerMuted,
+                            style = uiStyle(
+                                color = Palette.muted,
                                 fontSize = 15.sp
                             )
                         )
 
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .clip(Metrics.shape)
                                 .background(
-                                    Color(0xFF26221D)
+                                    Palette.control
                                 )
                                 .clickable(
                                     role = Role.Button
@@ -323,8 +309,8 @@ internal fun ViewerImage(
 
                             BasicText(
                                 text = "Повторить",
-                                style = TextStyle(
-                                    color = viewerGold,
+                                style = uiStyle(
+                                    color = Palette.ink,
                                     fontSize = 14.sp
                                 )
                             )
@@ -347,9 +333,9 @@ internal fun ViewerCloseButton(
     Box(
         modifier = modifier
             .size(44.dp)
-            .clip(CircleShape)
+            .clip(Metrics.shape)
             .background(
-                Color.Black.copy(alpha = 0.38f)
+                Palette.scrim
             )
             .semantics {
                 contentDescription = "Закрыть фото"
@@ -370,7 +356,7 @@ internal fun ViewerCloseButton(
             val stroke = 1.8.dp.toPx()
 
             drawLine(
-                color = viewerGold,
+                color = Palette.ink,
                 start = Offset(
                     inset,
                     inset
@@ -384,7 +370,7 @@ internal fun ViewerCloseButton(
             )
 
             drawLine(
-                color = viewerGold,
+                color = Palette.ink,
                 start = Offset(
                     size.width - inset,
                     inset

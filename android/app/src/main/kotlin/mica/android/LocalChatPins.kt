@@ -51,10 +51,16 @@ internal fun orderLocalChats(
     chats: List<Chat>,
     pinnedIds: List<String>
 ): List<Chat> {
-    val ranks = pinnedIds.withIndex()
-        .associate { it.value to it.index }
-
-    return chats
-        .map { it.copy(pinned = it.id in ranks) }
-        .sortedBy { ranks[it.id] ?: Int.MAX_VALUE }
+    if (pinnedIds.isEmpty() && chats.none { it.pinned }) return chats
+    val pinned = pinnedIds.associateWith { mutableListOf<Chat>() }
+    val others = ArrayList<Chat>(chats.size)
+    for (chat in chats) {
+        val group = pinned[chat.id]
+        val item = if (chat.pinned == (group != null)) chat else chat.copy(pinned = group != null)
+        (group ?: others).add(item)
+    }
+    return buildList(chats.size) {
+        pinned.values.forEach { addAll(it) }
+        addAll(others)
+    }
 }

@@ -1,32 +1,21 @@
 package mica.android
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.*
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-
-private val actionGold = Color(0xFFF1C67B)
-private val actionInk = Color(0xFFF3EFEB)
-private val actionMuted = Color(0xFFC7BDB4)
 
 @Composable
 internal fun MessageActionText(
@@ -35,26 +24,30 @@ internal fun MessageActionText(
     modifier: Modifier = Modifier,
     enabled: Boolean = true
 ) {
-    BasicText(
-        label, modifier.clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 10.dp),
-        style = TextStyle(color = if (enabled) actionGold else actionMuted, fontSize = 13.sp)
-    )
+    Control(label, onClick, modifier, enabled) {
+        BasicText(label, Modifier.padding(horizontal = Metrics.gap, vertical = 6.dp),
+            style = Type.label.copy(color = if (enabled) Palette.ink else Palette.disabled))
+    }
 }
 
 @Composable
-private fun MessageActionCard(pane: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    Dialog(onDismissRequest = onDismiss) {
-        val shape = RoundedCornerShape(16.dp)
-        Column(
-            Modifier.fillMaxWidth().clip(shape).background(Color(0xFF211F1D))
-                .border(1.dp, actionGold.copy(alpha = 0.20f), shape).padding(10.dp)
-                .semantics { paneTitle = pane },
-            content = content
-        )
+internal fun ActionPanel(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    BackHandler(onBack = close)
+    val limit = LocalConfiguration.current.screenHeightDp.dp * .58f
+    Column(Modifier.fillMaxWidth().heightIn(max = limit).background(Palette.panel)
+        .semantics { paneTitle = title }) {
+        DividerLine()
+        Row(Modifier.fillMaxWidth().padding(start = Metrics.edge, end = Metrics.small),
+            verticalAlignment = Alignment.CenterVertically) {
+            BasicText(title, Modifier.weight(1f), style = Type.label)
+            IconControl(Symbol.Close, "Закрыть", onClick = close)
+        }
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+            .padding(start = Metrics.gap, end = Metrics.gap, bottom = Metrics.gap), content = content)
     }
 }
+
+private data class MessageAction(val label: String, val icon: Symbol, val invoke: () -> Unit)
 
 @Composable
 internal fun MessageContextMenu(
@@ -73,27 +66,35 @@ internal fun MessageContextMenu(
     onDelete: () -> Unit,
     onSelect: () -> Unit
 ) {
-    MessageActionCard("Действия с сообщением", onDismiss) {
+    ActionPanel("Действия с сообщением", onDismiss) {
         if (onReact != null) ReactionPicker(reactions.mine) { onDismiss(); onReact(it) }
         val actions = listOfNotNull(
-            ("Кто отреагировал" to onDetails).takeIf { reactions.counts.isNotEmpty() },
-            ("Ответить" to onReply).takeIf { rights.reply },
-            ("Копировать" to onCopy).takeIf { rights.copy },
-            ("Переслать" to onForward).takeIf { rights.forward },
-            ("Изменить" to onEdit).takeIf { rights.edit },
-            ("Удалить" to onDelete).takeIf { rights.delete },
-            onPin?.let { (if (pinned) "Открепить" else "Закрепить") to it },
-            onPack?.let { "Открыть набор" to it },
-            ("Выбрать" to onSelect).takeIf { rights.select }
+            MessageAction("Ответить", Symbol.Reply, onReply).takeIf { rights.reply },
+            MessageAction("Копировать", Symbol.Copy, onCopy).takeIf { rights.copy },
+            MessageAction("Переслать", Symbol.Forward, onForward).takeIf { rights.forward },
+            MessageAction("Изменить", Symbol.Edit, onEdit).takeIf { rights.edit },
+            onPin?.let { MessageAction(if (pinned) "Открепить" else "Закрепить",
+                if (pinned) Symbol.Unpin else Symbol.Pin, it) },
+            MessageAction("Выбрать", Symbol.Select, onSelect).takeIf { rights.select },
+            MessageAction("Кто отреагировал", Symbol.Smile, onDetails).takeIf { reactions.counts.isNotEmpty() },
+            onPack?.let { MessageAction("Открыть набор", Symbol.Folder, it) },
+            MessageAction("Удалить", Symbol.Delete, onDelete).takeIf { rights.delete }
         )
-        actions.forEach { (label, action) ->
-            MessageActionText(label, { onDismiss(); action() }, Modifier.fillMaxWidth())
+        val columns = if (LocalConfiguration.current.screenWidthDp >= 520) 3 else 2
+        actions.chunked(columns).forEach { group ->
+            Row(Modifier.fillMaxWidth()) {
+                group.forEach { item ->
+                    MenuRow(item.label, { onDismiss(); item.invoke() }, Modifier.weight(1f),
+                        destructive = item.icon == Symbol.Delete, icon = item.icon)
+                }
+                repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+            }
         }
     }
 }
 
 @Composable
-internal fun ForwardDestinationDialog(
+internal fun ForwardDestinationScreen(
     chats: List<Chat>,
     onDismiss: () -> Unit,
     onConfirm: (Chat) -> Unit
@@ -101,39 +102,28 @@ internal fun ForwardDestinationDialog(
     var query by remember { mutableStateOf("") }
     var destination by remember { mutableStateOf<Chat?>(null) }
     val writable = remember(chats) { chats.filter { it.canWriteMessages() }.sortedByDescending { it.isSelf } }
-    MessageActionCard("Пересылка сообщений", onDismiss) {
-        BasicText("Переслать в чат", Modifier.padding(9.dp), style = TextStyle(color = actionInk, fontSize = 17.sp))
-        BasicTextField(
-            value = query,
-            onValueChange = { query = it; destination = null },
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(9.dp))
-                .background(Color(0xFF302B25)).padding(10.dp),
-            textStyle = TextStyle(color = actionInk, fontSize = 15.sp),
-            cursorBrush = SolidColor(actionGold),
-            singleLine = true,
-            decorationBox = { field ->
-                Box {
-                    if (query.isEmpty()) BasicText("Поиск по чатам", style = TextStyle(color = actionMuted, fontSize = 15.sp))
-                    field()
-                }
-            }
-        )
-        val filtered = writable.matching(query)
-        if (filtered.isEmpty()) {
-            BasicText("Чаты не найдены", Modifier.padding(9.dp), style = TextStyle(color = actionMuted, fontSize = 14.sp))
-        }
-        LazyColumn(Modifier.heightIn(max = 300.dp)) {
+    WorkspacePane("Переслать в чат", onDismiss) {
+        SearchField(query, "Поиск по чатам") { query = it; destination = null }
+        val filtered = remember(writable, query) { writable.matching(query) }
+        if (filtered.isEmpty()) BasicText("Чаты не найдены", style = Type.secondary)
+        LazyColumn(Modifier.weight(1f)) {
             items(filtered, key = { it.id }) { chat ->
-                MessageActionText(
-                    chat.title,
-                    { destination = chat },
-                    Modifier.fillMaxWidth().background(
-                        if (destination?.id == chat.id) actionGold.copy(alpha = 0.13f) else Color.Transparent
-                    )
-                )
+                val chosen = destination?.id == chat.id
+                Control(chat.title, { destination = chat }, Modifier.fillMaxWidth(), selected = chosen) {
+                    Row(Modifier.fillMaxWidth().padding(Metrics.gap),
+                        horizontalArrangement = Arrangement.spacedBy(Metrics.inset),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        ChatBadge(chat, 34.dp)
+                        BasicText(chat.title, Modifier.weight(1f), style = Type.label, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        if (chosen) LineIcon(Symbol.Check)
+                    }
+                }
+                DividerLine()
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        DividerLine()
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             MessageActionText("Отмена", onDismiss)
             MessageActionText("Переслать", { destination?.let(onConfirm) }, enabled = destination != null)
         }
@@ -141,13 +131,11 @@ internal fun ForwardDestinationDialog(
 }
 
 @Composable
-internal fun DeleteMessagesDialog(count: Int, forEveryone: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
-    MessageActionCard("Удаление сообщений", onDismiss) {
-        BasicText(if (count == 1) "Удалить сообщение?" else "Удалить сообщения ($count)?",
-            Modifier.padding(9.dp), style = TextStyle(color = actionInk, fontSize = 17.sp))
-        MessageActionText("Удалить у себя", { onConfirm(false) }, Modifier.fillMaxWidth())
-        if (forEveryone) MessageActionText("Удалить у всех", { onConfirm(true) }, Modifier.fillMaxWidth())
-        MessageActionText("Отмена", onDismiss, Modifier.fillMaxWidth())
+internal fun DeleteMessagesPanel(count: Int, forEveryone: Boolean, onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit) {
+    ActionPanel(if (count == 1) "Удалить сообщение?" else "Удалить сообщения ($count)?", onDismiss) {
+        MenuRow("Удалить у себя", { onConfirm(false) }, icon = Symbol.Delete, destructive = true)
+        if (forEveryone) MenuRow("Удалить у всех", { onConfirm(true) }, icon = Symbol.Delete, destructive = true)
+        MenuRow("Отмена", onDismiss)
     }
 }
 
@@ -159,16 +147,18 @@ internal fun MessageComposerMode(
     onJump: (() -> Unit)? = null
 ) {
     Row(
-        Modifier.fillMaxWidth().background(Color(0xFF241F1A)).padding(horizontal = 12.dp),
+        Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        LineIcon(if (onJump == null) Symbol.Edit else Symbol.Reply, 18.dp, Palette.muted)
+        Spacer(Modifier.width(Metrics.inset))
         Column(Modifier.weight(1f)
             .clickable(enabled = onJump != null, onClick = { onJump?.invoke() })
             .padding(vertical = 8.dp)) {
-            BasicText(title, style = TextStyle(color = actionGold, fontSize = 13.sp))
+            BasicText(title, style = uiStyle(color = Palette.ink, fontSize = 13.sp))
             BasicText(preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = TextStyle(color = actionMuted, fontSize = 13.sp))
+                style = uiStyle(color = Palette.muted, fontSize = 13.sp))
         }
-        MessageActionText("Отмена", onCancel)
+        IconControl(Symbol.Close, "Отмена", onClick = onCancel)
     }
 }

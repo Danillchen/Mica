@@ -34,9 +34,10 @@ internal class ReconnectionScenario(private val test: Instrumentation) {
             }
             activity = test.startActivitySync(Intent(test.targetContext, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val search = bounds(waitFor("Поиск по чатам"))
-            SystemClock.sleep(350)
-            shell("input tap ${search.centerX()} ${search.bottom + 155}")
+            tap("Тест синхронизации Mica")
+            waitFor("Меню переписки")
+            test.waitForIdleSync()
+            SystemClock.sleep(300)
             val original = bounds(waitFor("MICA_TEST_F original"))
             shell("input swipe ${original.centerX()} ${original.centerY()} ${original.centerX()} ${original.centerY()} 720")
             tap("Ответить")

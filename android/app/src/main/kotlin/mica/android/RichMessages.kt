@@ -3,19 +3,12 @@ package mica.android
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
@@ -23,13 +16,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
-import kotlinx.coroutines.CancellationException
 import mica.network.*
-
-private val gold = Color(0xFFF1C67B)
-private val white = Color(0xFFF3EFEB)
-private val muted = Color(0xFFC7BDB4)
-private val panel = Color(0xFF211F1D)
 
 private val formatNames = linkedMapOf("MONOSPACED" to "Код", "STRONG" to "Жирный",
     "EMPHASIZED" to "Курсив", "UNDERLINE" to "Подчёркнутый", "STRIKETHROUGH" to "Зачёркнутый",
@@ -44,10 +31,10 @@ internal fun styledMessage(text: String, marks: List<TextMark>): AnnotatedString
             "EMPHASIZED" -> SpanStyle(fontStyle = FontStyle.Italic)
             "UNDERLINE" -> SpanStyle(textDecoration = TextDecoration.Underline)
             "STRIKETHROUGH" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-            "MONOSPACED" -> SpanStyle(fontFamily = FontFamily.Monospace, background = Color(0xFF121212), color = gold)
-            "QUOTE" -> SpanStyle(color = Color(0xFFE0C99C), background = Color(0xFF38332B), fontStyle = FontStyle.Italic)
-            "HEADING" -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = 20.sp)
-            "USER_MENTION", "LINK" -> SpanStyle(color = gold, textDecoration = TextDecoration.Underline)
+            "MONOSPACED" -> SpanStyle(fontFamily = Type.mono, background = Palette.canvas, color = Palette.ink)
+            "QUOTE" -> SpanStyle(color = Palette.ink, background = Palette.hover, fontStyle = FontStyle.Italic)
+            "HEADING" -> SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.sp)
+            "USER_MENTION", "LINK" -> SpanStyle(color = Palette.ink, textDecoration = TextDecoration.Underline)
             else -> continue
         }
         addStyle(style, m.from, m.end)
@@ -69,6 +56,10 @@ internal fun autoLinks(text: String, marks: List<TextMark>): List<TextMark> =
 
 @Composable
 internal fun RichMessage(text: String, marks: List<TextMark>, interactive: Boolean) {
+    if (marks.isEmpty() && !text.contains("http", ignoreCase = true)) {
+        BasicText(text, style = Type.body)
+        return
+    }
     val context = androidx.compose.ui.platform.LocalContext.current
     var target by remember(text) { mutableStateOf<String?>(null) }
     val all = remember(text, marks) { marks + autoLinks(text, marks) }
@@ -83,7 +74,7 @@ internal fun RichMessage(text: String, marks: List<TextMark>, interactive: Boole
             }
         }
     }
-    BasicText(styled, style = TextStyle(color = white, fontSize = 16.sp, lineHeight = 22.sp))
+    BasicText(styled, style = Type.body)
     if (interactive) {
         val fragments = remember(text, marks) { codeFragments(text, marks) }
         if (fragments.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
@@ -100,10 +91,10 @@ internal fun RichMessage(text: String, marks: List<TextMark>, interactive: Boole
     target?.let { url ->
         val handler = androidx.compose.ui.platform.LocalUriHandler.current
         Dialog(onDismissRequest = { target = null }) {
-            Column(Modifier.clip(RoundedCornerShape(18.dp)).background(panel).padding(16.dp)) {
-                BasicText("Открыть ссылку?", style = TextStyle(color = white, fontSize = 18.sp))
+            Column(Modifier.clip(Metrics.shape).background(Palette.panel).padding(16.dp)) {
+                BasicText("Открыть ссылку?", style = uiStyle(color = Palette.ink, fontSize = 16.sp))
                 BasicText(url, Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()).padding(vertical = 12.dp),
-                    style = TextStyle(color = muted))
+                    style = uiStyle(color = Palette.muted))
                 Row {
                     MessageActionText("Отмена", { target = null })
                     MessageActionText("Открыть", {
@@ -145,12 +136,12 @@ internal fun FormatBar(value: TextFieldValue, marks: List<TextMark>, change: (Li
         }
     }
     if (editingLink) Dialog(onDismissRequest = { editingLink = false }) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(panel).padding(16.dp),
+        Column(Modifier.fillMaxWidth().clip(Metrics.shape).background(Palette.panel).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            BasicText("Адрес ссылки", style = TextStyle(color = white, fontSize = 18.sp))
+            BasicText("Адрес ссылки", style = uiStyle(color = Palette.ink, fontSize = 16.sp))
             BasicTextField(url, { if (it.length <= 2048) url = it }, singleLine = true,
-                textStyle = TextStyle(color = white, fontSize = 16.sp), cursorBrush = SolidColor(gold),
-                modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .25f)).padding(12.dp))
+                textStyle = uiStyle(color = Palette.ink, fontSize = 16.sp), cursorBrush = SolidColor(Palette.ink),
+                modifier = Modifier.fillMaxWidth().background(Palette.control).padding(12.dp))
             Row {
                 MessageActionText("Отмена", { editingLink = false })
                 MessageActionText("Применить", {

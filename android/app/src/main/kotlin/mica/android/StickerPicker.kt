@@ -6,39 +6,29 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import mica.network.*
-
-private val gold = Color(0xFFF1C67B)
-private val white = Color(0xFFF3EFEB)
-private val muted = Color(0xFFC7BDB4)
-private val panel = Color(0xFF211F1D)
 
 @Composable
 internal fun StickerImage(sticker: Sticker, modifier: Modifier) {
     val url = sticker.url
     var bitmap by remember(url) { mutableStateOf(url?.let(AttachmentImageLoader::cached)) }
     var loading by remember(url) { mutableStateOf(bitmap == null && url != null) }
-    LaunchedEffect(url) {
-        if (url != null && bitmap == null) bitmap = AttachmentImageLoader.load(url)
+    if (url != null && bitmap == null && loading) LaunchedEffect(url) {
+        bitmap = AttachmentImageLoader.load(url)
         loading = false
     }
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -47,7 +37,7 @@ internal fun StickerImage(sticker: Sticker, modifier: Modifier) {
             image != null -> Image(image.asImageBitmap(), contentDescription = "Стикер", modifier = Modifier.fillMaxSize())
             loading -> MicaLoadingIndicator(diameter = 24.dp)
             else -> BasicText(sticker.tags.firstOrNull() ?: "Стикер #${sticker.id}",
-                style = TextStyle(color = muted, fontSize = 13.sp), maxLines = 2)
+                style = uiStyle(color = Palette.muted, fontSize = 13.sp), maxLines = 2)
         }
     }
 }
@@ -127,20 +117,33 @@ internal fun StickerPicker(
         catch (_: Exception) { failed = true }
         finally { packLoading = false }
     }
-    Dialog(onDismissRequest = dismiss) {
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(panel).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    androidx.activity.compose.BackHandler {
+        if (preview != null) preview = null else dismiss()
+    }
+    val limit = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .53f
+    DividerLine()
+    Column(Modifier.fillMaxWidth().heightIn(max = limit).background(Palette.panel)
+        .verticalScroll(rememberScrollState()).padding(Metrics.gap).semantics { paneTitle = "Эмодзи и стикеры" },
+        verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+        val current = preview
+        if (current != null) {
+            StickerImage(current, Modifier.size(150.dp).align(Alignment.CenterHorizontally))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                MessageActionText("Назад", { preview = null })
+                MessageActionText("Отправить стикер", { send(current) }, enabled = sendEnabled)
+            }
+        } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 FeatureButton("Эмодзи", emoji) { emoji = true }
                 FeatureButton("Стикеры", !emoji) { emoji = false }
                 Spacer(Modifier.weight(1f))
-                FeatureButton("×", hint = "Закрыть панель") { dismiss() }
+                IconControl(Symbol.Close, "Закрыть панель", onClick = dismiss)
             }
             if (emoji) {
                 LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = 320.dp)) {
                     items(emojiGroups) { item ->
                         Box(Modifier.size(46.dp).clickable { insert(item) }, contentAlignment = Alignment.Center) {
-                            BasicText(item, style = TextStyle(fontSize = 25.sp))
+                            BasicText(item, style = uiStyle(fontSize = 23.sp))
                         }
                     }
                 }
@@ -177,42 +180,33 @@ internal fun StickerPicker(
                             finally { changing = false }
                         }
                     }, enabled = !changing && chat.canWriteMessages())
-                    if (favoriteError) BasicText("Не удалось изменить избранное", style = TextStyle(color = muted))
+                    if (favoriteError) BasicText("Не удалось изменить избранное", style = uiStyle(color = Palette.muted))
                 }
                 BasicTextField(query, { query = it.take(64) }, singleLine = true,
-                    textStyle = TextStyle(color = white, fontSize = 15.sp), cursorBrush = SolidColor(gold),
-                    modifier = Modifier.fillMaxWidth().background(Color.Black.copy(alpha = .2f), RoundedCornerShape(12.dp)).padding(10.dp),
+                    textStyle = uiStyle(color = Palette.ink, fontSize = 15.sp), cursorBrush = SolidColor(Palette.ink),
+                    modifier = Modifier.fillMaxWidth().background(Palette.control, Metrics.shape).padding(10.dp),
                     decorationBox = { field -> Box {
-                        if (query.isEmpty()) BasicText("Поиск по тегам в наборе", style = TextStyle(color = muted))
+                        if (query.isEmpty()) BasicText("Поиск по тегам в наборе", style = uiStyle(color = Palette.muted))
                         field()
                     } })
                 if (failed) MessageActionText("Ошибка загрузки · Повторить", { retry++ })
                 if (loading || packLoading) MicaLoadingIndicator(diameter = 24.dp)
-                val visible = stickers.filter { s -> query.isBlank() || s.tags.any { it.contains(query.trim(), true) } }
+                val visible = remember(stickers, query) {
+                    val term = query.trim()
+                    if (term.isEmpty()) stickers else stickers.filter { s -> s.tags.any { it.contains(term, true) } }
+                }
                 if (!failed && !loading && !packLoading && visible.isEmpty()) {
                     BasicText(if (query.isNotBlank()) "Стикеры не найдены" else "Пока нет стикеров",
-                        style = TextStyle(color = muted))
+                        style = uiStyle(color = Palette.muted))
                 }
                 LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp)) {
                     items(visible, key = { it.id }) { sticker ->
-                        StickerImage(sticker, Modifier.aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+                        StickerImage(sticker, Modifier.aspectRatio(1f).clip(Metrics.shape)
                             .clickable { preview = sticker }.padding(4.dp))
                     }
                 }
                 if ((selected?.ids?.size ?: 0) > (chunk + 1) * 100)
                     MessageActionText("Ещё стикеры", { chunk++ }, enabled = !packLoading)
-            }
-        }
-    }
-    preview?.let { sticker ->
-        Dialog(onDismissRequest = { preview = null }) {
-            Column(Modifier.clip(RoundedCornerShape(20.dp)).background(panel).padding(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                StickerImage(sticker, Modifier.size(180.dp))
-                Row {
-                    MessageActionText("Назад", { preview = null })
-                    MessageActionText("Отправить стикер", { send(sticker) }, enabled = sendEnabled)
-                }
             }
         }
     }

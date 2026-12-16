@@ -13,7 +13,6 @@ import android.content.ContextWrapper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -21,24 +20,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import mica.network.ChatAttachment
 import java.util.Locale
-
-private val fileGold = Color(0xFFF1C67B)
-private val fileInk = Color(0xFFF3EFEB)
-private val fileMuted = Color(0xFFC7BDB4)
 
 internal enum class FileTransferState {
     Unavailable,
@@ -233,9 +226,9 @@ internal fun ConversationFile(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 64.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Metrics.shape)
             .background(
-                Color.Black.copy(alpha = 0.14f)
+                Palette.control
             )
             .combinedClickable(
                 enabled = actionEnabled,
@@ -268,8 +261,8 @@ internal fun ConversationFile(
                 text = attachment.name,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = TextStyle(
-                    color = fileInk,
+                style = uiStyle(
+                    color = Palette.ink,
                     fontSize = 14.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium
@@ -280,15 +273,15 @@ internal fun ConversationFile(
                 text = subtitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = TextStyle(
+                style = uiStyle(
                     color =
                         if (
                             transferState ==
                             FileTransferState.Failed
                         ) {
-                            Color(0xFFE0A58D)
+                            Palette.danger
                         } else {
-                            fileMuted
+                            Palette.muted
                         },
                     fontSize = 12.sp
                 )
@@ -329,9 +322,9 @@ private fun FileFormatIcon(
     Box(
         modifier = Modifier
             .size(46.dp)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(Metrics.shape)
             .background(
-                fileGold.copy(alpha = 0.10f)
+                Palette.ink.copy(alpha = 0.10f)
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -365,19 +358,19 @@ private fun FileFormatIcon(
 
             drawPath(
                 path = outline,
-                color = fileGold,
+                color = Palette.ink,
                 style = Stroke(width = stroke)
             )
 
             drawLine(
-                color = fileGold,
+                color = Palette.ink,
                 start = Offset(foldX, top),
                 end = Offset(foldX, foldY),
                 strokeWidth = stroke
             )
 
             drawLine(
-                color = fileGold,
+                color = Palette.ink,
                 start = Offset(foldX, foldY),
                 end = Offset(right, foldY),
                 strokeWidth = stroke
@@ -390,8 +383,8 @@ private fun FileFormatIcon(
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 10.dp),
             maxLines = 1,
-            style = TextStyle(
-                color = fileGold,
+            style = uiStyle(
+                color = Palette.ink,
                 fontSize = 8.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -428,7 +421,7 @@ private fun FileActionIcon(
         ) {
 
             drawLine(
-                color = fileGold,
+                color = Palette.ink,
                 start = Offset(w * x1, h * y1),
                 end = Offset(w * x2, h * y2),
                 strokeWidth = stroke,
@@ -492,8 +485,8 @@ private fun FileContextMenu(
             modifier = Modifier
                 .widthIn(max = 320.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF25221E))
+                .clip(Metrics.shape)
+                .background(Palette.control)
                 .padding(vertical = 8.dp)
         ) {
 
@@ -505,8 +498,8 @@ private fun FileContextMenu(
                 ),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = TextStyle(
-                    color = fileMuted,
+                style = uiStyle(
+                    color = Palette.muted,
                     fontSize = 13.sp
                 )
             )
@@ -516,7 +509,7 @@ private fun FileContextMenu(
                     .fillMaxWidth()
                     .height(1.dp)
                     .background(
-                        fileGold.copy(alpha = 0.10f)
+                        Palette.ink.copy(alpha = 0.10f)
                     )
             )
 
@@ -554,8 +547,8 @@ private fun FileMenuAction(
 
         BasicText(
             text = title,
-            style = TextStyle(
-                color = fileGold,
+            style = uiStyle(
+                color = Palette.ink,
                 fontSize = 15.sp
             )
         )

@@ -8,17 +8,14 @@ import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
@@ -281,8 +278,8 @@ internal fun OutgoingPhotoPreview(
     Box(
         modifier = modifier
             .size(76.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF292622)),
+            .clip(Metrics.shape)
+            .background(Palette.panel),
         contentAlignment = Alignment.Center
     ) {
 
@@ -319,9 +316,9 @@ internal fun OutgoingPhotoPreview(
 
                 BasicText(
                     text = "Фото",
-                    style = TextStyle(
+                    style = uiStyle(
                         color =
-                            Color(0xFFC7BDB4),
+                            Palette.muted,
                         fontSize = 12.sp
                     )
                 )

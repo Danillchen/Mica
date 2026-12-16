@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
@@ -35,18 +34,12 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
-
-private val sheetSurface = Color(0xFF181818)
-private val sheetGold = Color(0xFFF1C67B)
-private val sheetInk = Color(0xFFF3EFEB)
-private val sheetMuted = Color(0xFFC7BDB4)
 
 @Composable
 internal fun AttachmentSheet(
@@ -62,9 +55,9 @@ internal fun AttachmentSheet(
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compactHeight = maxHeight * 0.63f
         val expandedHeight = maxHeight * 0.94f
-        AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(180))) {
+        AnimatedVisibility(visible, enter = fadeIn(tween(Motion.screen)), exit = fadeOut(tween(Motion.screen))) {
             Box(
-                Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.64f))
+                Modifier.fillMaxSize().background(Palette.scrim)
                     .semantics { contentDescription = "Закрыть панель вложений" }
                     .clickable(role = Role.Button, onClick = onDismiss)
             )
@@ -73,8 +66,8 @@ internal fun AttachmentSheet(
         AnimatedVisibility(
             visible,
             modifier = Modifier.align(Alignment.BottomCenter),
-            enter = slideInVertically(tween(240)) { it },
-            exit = slideOutVertically(tween(200)) { it }
+            enter = slideInVertically(tween(Motion.screen)) { it },
+            exit = slideOutVertically(tween(Motion.screen)) { it }
         ) {
             var expanded by remember { mutableStateOf(false) }
             var tab by remember { mutableStateOf(OutgoingAttachmentType.Photo) }
@@ -87,9 +80,9 @@ internal fun AttachmentSheet(
                 }
             }
             val height by animateDpAsState(
-                if (expanded) expandedHeight else compactHeight, tween(220), label = "attachmentSheetHeight"
+                if (expanded) expandedHeight else compactHeight, tween(Motion.screen), label = "attachmentSheetHeight"
             )
-            val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
             val context = LocalContext.current
             val currentDismiss by rememberUpdatedState(onDismiss)
             val photoType = OutgoingAttachmentType.Photo
@@ -100,8 +93,8 @@ internal fun AttachmentSheet(
             }
 
             Column(
-                Modifier.fillMaxWidth().height(height).clip(shape).background(sheetSurface)
-                    .border(1.dp, sheetGold.copy(alpha = 0.14f), shape)
+                Modifier.fillMaxWidth().height(height).clip(shape).background(Palette.panel)
+                    .border(Metrics.hairline, Palette.line, shape)
                     .pointerInput(Unit) { detectTapGestures {} }
                     .semantics { paneTitle = "Вложения" }
                     .navigationBarsPadding()
@@ -130,7 +123,7 @@ internal fun AttachmentSheet(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Box(Modifier.size(34.dp, 4.dp).clip(CircleShape).background(sheetMuted.copy(alpha = 0.55f)))
+                    Box(Modifier.size(34.dp, 4.dp).clip(Metrics.shape).background(Palette.muted.copy(alpha = 0.55f)))
                 }
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 9.dp),
@@ -160,7 +153,7 @@ internal fun AttachmentSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     BasicText("Ограниченный доступ", Modifier.weight(1f),
-                                        style = TextStyle(color = sheetMuted, fontSize = 13.sp))
+                                        style = uiStyle(color = Palette.muted, fontSize = 13.sp))
                                     SheetAction("Изменить доступ", onClick = onPermission)
                                 }
                             }
@@ -194,18 +187,18 @@ internal fun AttachmentSheet(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF24211E))
+                            Modifier.fillMaxWidth().clip(Metrics.shape)
+                                .background(Palette.panel)
                                 .clickable(role = Role.Button) { onSystemPicker(OutgoingAttachmentType.File) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            AttachmentTypeIcon(OutgoingAttachmentType.File)
+                            LineIcon(Symbol.Folder)
                             Spacer(Modifier.width(10.dp))
-                            BasicText("Выбрать файл", style = TextStyle(color = sheetInk, fontSize = 15.sp))
+                            BasicText("Выбрать файл", style = uiStyle(color = Palette.ink, fontSize = 15.sp))
                         }
                         BasicText("Недавние документы и выбор нескольких файлов доступны в системном окне.",
-                            style = TextStyle(color = sheetMuted, fontSize = 13.sp))
+                            style = uiStyle(color = Palette.muted, fontSize = 13.sp))
                     }
                 }
             }
@@ -217,10 +210,10 @@ internal fun AttachmentSheet(
 private fun SheetTab(title: String, selected: Boolean, onClick: () -> Unit) {
     BasicText(
         title,
-        Modifier.clip(CircleShape).background(if (selected) Color(0xFF382E23) else Color(0xFF222222))
+        Modifier.clip(Metrics.shape).background(if (selected) Palette.hover else Palette.control)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 8.dp),
-        style = TextStyle(color = if (selected) sheetGold else sheetMuted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        style = uiStyle(color = if (selected) Palette.ink else Palette.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     )
 }
 
@@ -228,15 +221,15 @@ private fun SheetTab(title: String, selected: Boolean, onClick: () -> Unit) {
 private fun SheetAction(title: String, emphasized: Boolean = false, onClick: () -> Unit) {
     BasicText(
         title,
-        Modifier.clip(RoundedCornerShape(10.dp)).background(if (emphasized) sheetGold else Color.Transparent)
+        Modifier.clip(Metrics.shape).background(if (emphasized) Palette.hover else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
-        style = TextStyle(color = if (emphasized) sheetSurface else sheetGold, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        style = uiStyle(color = Palette.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     )
 }
 
 @Composable
 private fun SheetNote(text: String) {
-    BasicText(text, style = TextStyle(color = sheetMuted, fontSize = 14.sp, textAlign = TextAlign.Center))
+    BasicText(text, style = uiStyle(color = Palette.muted, fontSize = 14.sp, textAlign = TextAlign.Center))
 }
 
 @Composable
@@ -329,7 +322,7 @@ private fun GalleryTile(
         }
     }
     Box(
-        Modifier.aspectRatio(1f).background(Color(0xFF252321))
+        Modifier.aspectRatio(1f).background(Palette.control)
             .semantics {
                 contentDescription = "Фотография"
                 if (attached) stateDescription = "Уже прикреплена"
@@ -344,11 +337,11 @@ private fun GalleryTile(
         }
         if (order > 0 || attached) {
             Box(
-                Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(CircleShape).background(sheetGold),
+                Modifier.align(Alignment.TopEnd).padding(5.dp).size(24.dp).clip(Metrics.shape).background(Palette.ink),
                 contentAlignment = Alignment.Center
             ) {
                 BasicText(if (attached) "✓" else order.toString(),
-                    style = TextStyle(color = sheetSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold))
+                    style = uiStyle(color = Palette.panel, fontSize = 13.sp, fontWeight = FontWeight.Bold))
             }
         }
     }
