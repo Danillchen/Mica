@@ -536,7 +536,7 @@ class MainActivity : ComponentActivity() {
                         if (targetState) {
                             (
                                 slideInHorizontally(
-                                    initialOffsetX = { it / 5 },
+                                    initialOffsetX = { it * 2 / 3 },
                                     animationSpec = tween(
                                         220,
                                         easing = FastOutSlowInEasing
@@ -559,7 +559,7 @@ class MainActivity : ComponentActivity() {
                                 ) + fadeIn(tween(180))
                             ).togetherWith(
                                 slideOutHorizontally(
-                                    targetOffsetX = { it / 5 },
+                                    targetOffsetX = { it * 2 / 3 },
                                     animationSpec = tween(220)
                                 ) + fadeOut(tween(160))
                             )
@@ -653,6 +653,9 @@ class MainActivity : ComponentActivity() {
                                 onReact = model::react,
                                 onSendSticker = model::sendSticker,
                                 onMarks = model::updateMarks,
+                                onPin = model::pinMessage,
+                                onOptions = model::sendWithOptions,
+                                onPoll = model::sendPoll,
                                 onSend = model::sendCurrentMessage
                             )
                         }
@@ -730,7 +733,7 @@ class MainActivity : ComponentActivity() {
 private val gold = Color(0xFFF1C67B)
 private val ink = Color(0xFFF3EFEB)
 private val soft = Color(0xFFC7BDB4)
-private val cardShape = RoundedCornerShape(22.dp)
+private val cardShape = RoundedCornerShape(17.dp)
 private val surface = Brush.linearGradient(listOf(Color(0xFF302B24), Color(0xFF171717), Color(0xFF24211D)))
 private val border = Brush.linearGradient(listOf(Color(0xFF514537), Color(0xFF2D2924), Color(0xFF40382D)))
 private val graphite = Color(0xFF121212)
@@ -866,7 +869,7 @@ private fun MicaScreen(
             Row(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Label(androidx.compose.ui.res.stringResource(R.string.app_name), 29, weight = FontWeight.Normal)
+                    Label(androidx.compose.ui.res.stringResource(R.string.app_name), 27, weight = FontWeight.SemiBold)
                     if (screen.connection != Connection.Ready) Label(screen.connection.title, 12, soft)
                 }
                 Box(Modifier.size(42.dp).clip(CircleShape)
@@ -902,7 +905,7 @@ private fun MicaScreen(
                     }
                 }
             )
-            Spacer(Modifier.height(19.dp))
+            Spacer(Modifier.height(12.dp))
             val orderedChats = remember(screen.chats, pinnedIds) {
                 orderLocalChats(screen.chats, pinnedIds)
             }
@@ -911,6 +914,8 @@ private fun MicaScreen(
             LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 100.dp)) {
                 items(chats, key = Chat::id) { chat ->
                     ChatCard(
+                        modifier = if (draggedId != null || query.isNotBlank()) Modifier else Modifier.animateItem(
+                            fadeInSpec = tween(150), placementSpec = tween(220), fadeOutSpec = tween(100)),
                         chat = chat,
                         open = { openChat(chat) },
                         longPress = { pinTarget = chat.id },
@@ -978,6 +983,7 @@ private fun MicaScreen(
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 private fun ChatCard(
+    modifier: Modifier,
     chat: Chat,
     open: () -> Unit,
     longPress: () -> Unit,
@@ -992,7 +998,7 @@ private fun ChatCard(
     dragEnd: (Boolean) -> Unit
 ) {
     Box(
-        Modifier.fillMaxWidth()
+        modifier.fillMaxWidth()
             .height(73.dp)
             .zIndex(if (dragging) 2f else 0f)
     ) {
@@ -1006,10 +1012,10 @@ private fun ChatCard(
                     cardShape
                 )
                 .clip(cardShape)
-                .background(surface)
+                .background(if (dragging) Color(0xFF393027) else if (chat.pinned) Color(0xFF26231F) else Color(0xFF1C1C1D))
                 .border(
-                    if (dragging) 1.5.dp else 1.dp,
-                    if (dragging) SolidColor(gold) else border,
+                    if (dragging) 1.5.dp else 0.dp,
+                    SolidColor(if (dragging) gold else Color.Transparent),
                     cardShape
                 )
                 .padding(horizontal = 12.dp),
@@ -1017,8 +1023,8 @@ private fun ChatCard(
         ) {
             Box(
                 Modifier.size(53.dp)
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(surface),
+                    .clip(CircleShape)
+                    .background(avatarBrush(chat.id)),
                 contentAlignment = Alignment.Center
             ) {
                 ChatAvatar(chat)
@@ -1031,7 +1037,7 @@ private fun ChatCard(
             ) {
                 Label(
                     chat.title, 16,
-                    weight = FontWeight.Normal
+                    weight = FontWeight.Medium
                 )
 
                 chat.preview?.let {
@@ -1046,7 +1052,7 @@ private fun ChatCard(
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Label(chat.time, 12, soft)
+                Label(chat.time, 12, if ((chat.unread ?: 0) > 0) gold else soft)
 
                 Row(
                     modifier = Modifier.height(24.dp),

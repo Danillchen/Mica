@@ -52,9 +52,11 @@ internal class ReconnectionScenario(private val test: Instrumentation) {
             check(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args))
             waitFor("MICA_TEST_F draft")
 
+            waitFor("👍 1")
             wire.disconnect()
             waitFor("Переподключение…")
             waitFor("MICA_TEST_F recovered")
+            waitFor("👍 3")
             waitFor("MICA_TEST_F draft")
             waitFor("Ответ • Вы")
             waitFor("Удалить вложение")
@@ -67,6 +69,7 @@ internal class ReconnectionScenario(private val test: Instrumentation) {
             check(active.get() == 0) { "Transport remained open in background" }
             shell("am start -n mica.android/.MainActivity")
             waitFor("MICA_TEST_F recovered")
+            waitFor("👍 3")
             waitFor("MICA_TEST_F draft")
             waitFor("Ответ • Вы")
             waitFor("Удалить вложение")
@@ -129,6 +132,10 @@ private class RecoveryWire(
     private val now = 1_765_000_000_000L
     private fun num(value: Long) = Value.Integer(value.toBigInteger())
     private fun msg(id: Long, text: String) = LocalContract.fields(
+        "reactionInfo" to if (id == 10L) LocalContract.fields(
+            "counters" to Value.Array(listOf(LocalContract.fields(
+                "reaction" to Value.Text("👍"), "count" to num(if (generation == 1) 1 else 3)))))
+        else Value.Nil,
         "id" to num(id), "chatId" to num(1), "sender" to num(7), "time" to num(now + id), "text" to Value.Text(text)
     )
 

@@ -4,7 +4,72 @@ import kotlinx.coroutines.CancellationException
 import mica.network.*
 import mica.protocol.Value
 
-internal class MessageCatalog(private val fetch: suspend (Int, Value.Object) -> Value.Object) {
+internal data class MessageHit(val id: String, val text: String, val time: Long?, val extras: MessageExtras)
+internal class MessageCatalog(
+    private val mutate: suspend (Chat, Int, Value.Object) -> Pair<SendState, Value?> = { _, _, _ -> SendState.REJECTED to null },
+    private val fetch: suspend (Int, Value.Object) -> Value.Object
+) {
+    suspend fun search(chat: Chat, query: String?, pinnedId: String? = null): List<MessageHit> {
+        val id = chat.id.toBigInteger()
+        val delayed = query == null && pinnedId == null
+        val body = when {
+            delayed -> fetch(ChatTools.HISTORY, ChatTools.delayed(id))
+            pinnedId != null -> fetch(71, LocalContract.fields(
+                "chatId" to Value.Integer(id), "messageIds" to Value.Array(listOf(Value.Integer(pinnedId.toBigInteger())))))
+            else -> fetch(ChatTools.SEARCH, ChatTools.query(id, requireNotNull(query)))
+        }
+        val rows = (body.fields["result"] ?: body.fields["messages"]) as? Value.Array ?: error("Invalid result")
+        return rows.values.take(100).mapNotNull {
+            val outer = (it as? Value.Object)?.fields ?: return@mapNotNull null
+            val f = (outer["message"] as? Value.Object)?.fields ?: outer
+            if (listOf(outer, f).any { row -> "chatId" in row && row["chatId"].chatNumericId() != id }) return@mapNotNull null
+            val mid = f["id"].chatNumericId()?.toString() ?: return@mapNotNull null
+            if (pinnedId != null && mid != pinnedId || f["status"] == Value.Text("REMOVED")) return@mapNotNull null
+            val fire = (f["delayedAttributes"] as? Value.Object)?.fields?.get("timeToFire")
+            if (delayed && fire == null) return@mapNotNull null
+            val time = (fire ?: f["time"]).chatNumericId()?.takeIf { n -> n.signum() > 0 && n.bitLength() <= 63 }?.toLong()
+            val extras = MessageFeatures.parse(f)
+            val label = (f["text"] as? Value.Text)?.value?.takeIf(String::isNotBlank)
+                ?: extras.poll?.title ?: if (extras.sticker != null) "Стикер" else "Вложение"
+            MessageHit(mid, label, time, extras)
+        }.distinctBy { it.id }.let { if (delayed) it.sortedBy(MessageHit::time) else it }
+    }
+
+    suspend fun names(ids: List<String>): Map<String, String> {
+        val requested = ids.distinct().take(64)
+        if (requested.isEmpty()) return emptyMap()
+        val rows = fetch(ChatTools.CONTACTS, LocalContract.fields("contactIds" to Value.Array(
+            requested.map { Value.Integer(it.toBigInteger()) }))).fields["contacts"] as? Value.Array
+        return rows?.values.orEmpty().mapNotNull { contact ->
+            val id = (contact as? Value.Object)?.fields?.get("id").chatNumericId()?.toString()
+            if (id == null || id !in requested) return@mapNotNull null
+            val name = ChatList.contactName(contact)?.let(ChatList::safeTitle) ?: return@mapNotNull null
+            id to name
+        }.toMap()
+    }
+
+    suspend fun poll(chat: Chat, message: String, id: Long): ChatPoll {
+        val body = fetch(ChatTools.POLLS, ChatTools.pollRequest(chat.id.toBigInteger(), message.toBigInteger(), id))
+        val rows = (body.fields["polls"] as? Value.Array)?.values.orEmpty()
+        return rows.mapNotNull(ChatTools::parsePoll).first { it.id == id }
+    }
+
+    suspend fun vote(chat: Chat, message: String, poll: ChatPoll, selected: Set<Long>): ChatPoll {
+        val (state, raw) = mutate(chat, ChatTools.VOTE, ChatTools.vote(chat.id.toBigInteger(), message.toBigInteger(), poll, selected))
+        check(state == SendState.ACCEPTED)
+        val data = (raw as? Value.Object)?.fields?.get("state")
+        return if (data is Value.Object && data.fields["result"] is Value.Array) poll.updated(data)
+            else poll(chat, message, poll.id)
+    }
+
+    suspend fun favorite(chat: Chat, id: Long, add: Boolean): Boolean {
+        val type = "type" to Value.Text("FAVORITE_STICKER_SET")
+        val value = Value.Integer(id.toBigInteger())
+        val body = if (add) LocalContract.fields(type, "id" to value) else LocalContract.fields(type, "ids" to Value.Array(listOf(value)))
+        val (state, reply) = mutate(chat, if (add) 29 else 259, body)
+        return state == SendState.ACCEPTED && (reply as? Value.Object)?.fields?.get("success") == Value.Bool(true)
+    }
+
     suspend fun index(): StickerIndex {
         val normal = MessageFeatures.index(fetch(MessageFeatures.SYNC, MessageFeatures.sync(false)))
         val favorites = try {
@@ -12,7 +77,7 @@ internal class MessageCatalog(private val fetch: suspend (Int, Value.Object) -> 
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) { null }
-        return normal.copy(sets = (favorites?.sets.orEmpty() + normal.sets).distinct())
+        return normal.copy(sets = (favorites?.sets.orEmpty() + normal.sets).distinct(), favorites = favorites?.sets.orEmpty().toSet())
     }
 
     suspend fun page(marker: Long) = MessageFeatures.index(fetch(MessageFeatures.SECTION, LocalContract.fields(
@@ -57,6 +122,7 @@ internal fun adjustMarks(old: String, text: String, marks: List<TextMark>): List
         val updated = when {
             mark.end <= start -> mark
             mark.from >= end -> mark.copy(from = mark.from + delta)
+            mark.type == "USER_MENTION" -> return@mapNotNull null
             mark.from >= start && mark.end <= end -> return@mapNotNull null
             else -> {
                 val left = minOf(mark.from, start)

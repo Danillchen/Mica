@@ -3,6 +3,12 @@ package mica.android
 import mica.network.ChatAttachment
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -60,8 +66,8 @@ private val conversationBackground = Color(0xFF121212)
 private val conversationGold = Color(0xFFF1C67B)
 private val conversationInk = Color(0xFFF3EFEB)
 private val conversationMuted = Color(0xFFACA39A)
-private val incomingSurface = Color(0xFF242424)
-private val outgoingSurface = Color(0xFF3A3023)
+private val incomingSurface = Color(0xFF282829)
+private val outgoingSurface = Color(0xFF493821)
 
 @Composable
 internal fun ConversationScreen(
@@ -97,9 +103,18 @@ internal fun ConversationScreen(
     onReact: (ConversationMessage, String) -> Unit,
     onSendSticker: (Sticker) -> Unit,
     onMarks: (List<TextMark>) -> Unit,
+    onPin: (ConversationMessage?, Boolean) -> Unit,
+    onOptions: (mica.network.Delivery) -> Unit,
+    onPoll: (mica.protocol.Value.Object) -> Unit,
     onSend: () -> Unit
 ) {
     var details by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
+    var tools by remember(state.chat.id) { mutableStateOf(false) }
+    var lookup by remember(state.chat.id) { mutableStateOf<String?>(null) }
+    var pollEditor by remember(state.chat.id) { mutableStateOf(false) }
+    var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
+    var unpin by remember(state.chat.id) { mutableStateOf(false) }
+    var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
     details?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
     var sheetOpen by rememberSaveable(state.chat.id) { mutableStateOf(false) }
@@ -108,6 +123,8 @@ internal fun ConversationScreen(
     var forward by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
     var deleting by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
     val context = LocalContext.current
+    val draftKey = state.chat.id to state.editing?.id
+    val input = remember(draftKey) { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
     val selected = state.messages.filter { it.id in selectedIds && !it.removed }
     val selectedRights = selected.map { messageActionRights(state.chat, it) }
     val focusManager = LocalFocusManager.current
@@ -145,6 +162,37 @@ internal fun ConversationScreen(
         }
     }
 
+    val canPublish = canReact && state.status == ConversationStatus.Ready && !state.sending &&
+        state.editing == null && !state.loadingOlder && !state.sendUnconfirmed && !preparingAttachments
+    if (tools) ToolDialog("Переписка", { tools = false }) {
+        MessageActionText("Поиск сообщений", { tools = false; lookup = "search" })
+        MessageActionText("Отложенные сообщения", { tools = false; lookup = "delayed" })
+        if (state.chat.canWriteMessages()) MessageActionText("Создать опрос", {
+            tools = false; pollEditor = true
+        }, enabled = canPublish)
+    }
+    if (pollEditor && canPublish) PollEditor(onPoll) { keyboard?.hide(); pollEditor = false }
+    lookup?.let {
+        MessageLookup(state, catalog, it == "delayed", it.takeUnless { key -> key == "search" || key == "delayed" },
+            ::jumpToMessage, { lookup = null })
+    }
+    if (pinTarget != null || unpin) {
+        val dismiss = { pinTarget = null; unpin = false }
+        ToolDialog(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", dismiss) {
+            BasicText("Изменение видно участникам чата.", style = TextStyle(color = conversationMuted))
+            if (unpin) MessageActionText("Открепить", { onPin(null, false); dismiss() }, enabled = canReact)
+            else {
+                MessageActionText("Закрепить без уведомления", { onPin(pinTarget, false); dismiss() }, enabled = canReact)
+                MessageActionText("Закрепить и уведомить", { onPin(pinTarget, true); dismiss() }, enabled = canReact)
+            }
+        }
+    }
+    packId?.let { id ->
+        StickerPicker(catalog, state.chat, emptyList(), id, canPublish,
+            insert = { packId = null; onDraftChange(state.draft + it) },
+            send = { packId = null; onSendSticker(it) }, dismiss = { packId = null })
+    }
+
     fun copyMessages(messages: List<ConversationMessage>) {
         val text = messages.mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
         if (text.isNotEmpty()) {
@@ -163,6 +211,11 @@ internal fun ConversationScreen(
             rights, reactions = message.extras.reactions,
             onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
             onDetails = { details = message },
+            pinned = state.chat.pinnedMessage?.id == message.id,
+            onPin = if (canReact) {{
+                if (state.chat.pinnedMessage?.id == message.id) unpin = true else pinTarget = message
+            }} else null,
+            onPack = message.extras.sticker?.setId?.let { id -> { packId = id } },
             onDismiss = { menuId = null }, onReply = { onReply(message) },
             onCopy = { copyMessages(listOf(message)) }, onForward = { forward = listOf(message) },
             onEdit = { onEdit(message) }, onDelete = { deleting = listOf(message) },
@@ -431,7 +484,6 @@ internal fun ConversationScreen(
                 .fillMaxSize()
                 .background(conversationBackground)
                 .safeDrawingPadding()
-                .imePadding()
         ) {
             if (selected.isNotEmpty()) {
                 Row(
@@ -474,19 +526,34 @@ internal fun ConversationScreen(
                         )
                     }
 
-                    Spacer(Modifier.width(10.dp))
+                    Box(Modifier.size(38.dp).clip(CircleShape).background(avatarBrush(state.chat.id)),
+                        contentAlignment = Alignment.Center) { ChatAvatar(state.chat) }
+                    Spacer(Modifier.width(12.dp))
 
                     BasicText(
                         text = state.chat.title,
                         modifier = Modifier.weight(1f),
                         style = TextStyle(
                             color = conversationInk,
-                            fontSize = 19.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Medium
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    ChatMenuButton { focusManager.clearFocus(); keyboard?.hide(); tools = true }
+                }
+            }
+            if (!state.sending && selected.isEmpty() && input.value.text == state.draft)
+                FormatBar(input.value, state.marks, onMarks)
+            state.chat.pinnedMessage?.let { pin ->
+                Row(Modifier.fillMaxWidth().background(Color(0xFF24211D)).padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    BasicText("Закреплено · ${pin.text}", Modifier.weight(1f).clickable {
+                        if (state.messages.any { it.id == pin.id }) jumpToMessage(pin.id) else lookup = pin.id
+                    }.padding(vertical = 10.dp), style = TextStyle(color = conversationGold, fontSize = 14.sp),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (canReact) FeatureButton("×", hint = "Открепить сообщение") { unpin = true }
                 }
             }
 
@@ -507,6 +574,7 @@ internal fun ConversationScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                ConversationBackdrop()
                 when (state.status) {
                     ConversationStatus.Loading -> {
                         BasicText(
@@ -593,7 +661,8 @@ internal fun ConversationScreen(
                                             }
 
                                     Column(
-                                        Modifier.fillMaxWidth()
+                                        Modifier.fillMaxWidth().animateItem(fadeInSpec = tween(175),
+                                            placementSpec = tween(195), fadeOutSpec = tween(105))
                                     ) {
                                         if (
                                             day != null &&
@@ -606,7 +675,7 @@ internal fun ConversationScreen(
                                         }
 
                                         ConversationBubble(
-                                message = message,
+                                message = message, chat = state.chat, catalog = catalog,
                                 onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
                                 onDetails = { details = message },
                                 selected = message.id in selectedIds,
@@ -867,7 +936,14 @@ internal fun ConversationScreen(
 
                 MessageComposer(
                     text = state.draft,
-                    draftKey = state.chat.id to state.editing?.id,
+                    chat = state.chat,
+                    members = remember(state.chat, state.messages) {
+                        if (state.chat.kind == mica.network.ChatKind.GROUP)
+                            state.messages.filterNot { it.outgoing }.mapNotNull { it.senderId }.distinct().associateWith { "" } + state.chat.members
+                        else emptyMap()
+                    },
+                    onOptions = onOptions,
+                    draftKey = draftKey, input = input,
                     marks = state.marks,
                     onMarks = onMarks,
                     catalog = catalog,
@@ -923,6 +999,8 @@ internal fun ConversationScreen(
 @Composable
 private fun ConversationBubble(
     message: ConversationMessage,
+    chat: Chat,
+    catalog: MessageCatalog,
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
     selected: Boolean,
@@ -935,6 +1013,14 @@ private fun ConversationBubble(
     onFileAction: ((ChatAttachment.File) -> Unit)? = null
 ) {
     val outgoing = message.outgoing
+    val maxBubble = (LocalConfiguration.current.screenWidthDp.dp * if (selectionMode) .71f else .81f).coerceAtMost(490.dp)
+    val plainSticker = message.extras.sticker != null && message.text.isNullOrBlank() && message.link == null
+    val tint by animateColorAsState(
+        if (selected) Color(0xFF655033) else if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
+        else if (outgoing) outgoingSurface else incomingSurface, tween(150), label = "Message selection")
+    var drag by remember(message.id) { mutableFloatStateOf(0f) }
+    val slide by animateFloatAsState(drag, tween(if (drag == 0f) 180 else 45), label = "Swipe reply")
+    val latestReply by rememberUpdatedState(onSwipeReply)
 
     val shape = RoundedCornerShape(
         topStart = 17.dp,
@@ -958,12 +1044,14 @@ private fun ConversationBubble(
                 style = TextStyle(color = conversationGold, fontSize = 17.sp)
             )
         }
-        val gesture = if (onSwipeReply == null) Modifier else Modifier.pointerInput(message.id, onSwipeReply) {
+        val gesture = if (onSwipeReply == null) Modifier else Modifier.pointerInput(message.id) {
             var distance = 0f
             detectHorizontalDragGestures(onDragStart = { distance = 0f }, onDragEnd = {
-                if (distance > 56.dp.toPx()) onSwipeReply()
-            }) { change, amount ->
-                distance += amount
+                if (distance > 56.dp.toPx()) latestReply?.invoke()
+                drag = 0f
+            }, onDragCancel = { drag = 0f }) { change, amount ->
+                distance = (distance + amount).coerceIn(0f, 84.dp.toPx())
+                drag = distance * .7f
                 change.consume()
             }
         }
@@ -977,25 +1065,23 @@ private fun ConversationBubble(
         }
         Column(
             Modifier
-                .fillMaxWidth(if (selectionMode) 0.76f else 0.80f)
+                .widthIn(min = 62.dp, max = maxBubble)
+                .graphicsLayer { translationX = slide }
+                .clip(shape)
                 .then(gesture)
                 .then(actions)
-                .background(
-                    if (selected) Color(0xFF4E3C28) else if (outgoing) outgoingSurface
-                    else incomingSurface,
-                    shape
-                )
-                .border(
-                    1.dp,
-                    if (outgoing) Color(0xFF51402C)
-                    else Color(0xFF303030),
-                    shape
-                )
+                .background(tint)
+                .animateContentSize(tween(160))
                 .padding(
                     horizontal = 12.dp,
-                    vertical = 9.dp
+                    vertical = 7.dp
                 )
         ) {
+            if (chat.kind == mica.network.ChatKind.GROUP && !message.outgoing && !message.removed)
+                message.senderId?.let { id ->
+                    BasicText(chat.members[id]?.takeIf(String::isNotBlank) ?: "ID $id",
+                        style = TextStyle(color = conversationGold, fontSize = 13.sp))
+                }
             val messageLink = message.link
 
             if (
@@ -1051,11 +1137,13 @@ private fun ConversationBubble(
                 Spacer(Modifier.height(6.dp))
             }
 
+            val poll = message.extras.poll?.takeUnless { message.removed }
+            if (poll != null) PollCard(chat, message.id, poll, catalog, onReact != null)
             val sticker = message.extras.sticker?.takeUnless { message.removed }
             if (sticker != null) StickerImage(sticker, Modifier.size(154.dp))
             val showAttachments =
                 !message.removed &&
-                    sticker == null && message.attachments.isNotEmpty()
+                    sticker == null && poll == null && message.attachments.isNotEmpty()
 
             if (showAttachments) {
 
@@ -1077,7 +1165,7 @@ private fun ConversationBubble(
                 !message.text.isNullOrBlank() ->
                     message.text
 
-                showAttachments || sticker != null ->
+                showAttachments || sticker != null || poll != null ->
                     null
 
                 message.hasAttachments ->
@@ -1091,7 +1179,15 @@ private fun ConversationBubble(
                     "Сообщение без текста"
             }
 
-            if (content != null) {
+            val inlineTime = !message.removed && !message.edited && !message.text.isNullOrBlank() &&
+                message.text.length <= 19 && '\n' !in message.text && message.extras.marks.isEmpty() &&
+                message.extras.reactions.counts.isEmpty() && !message.hasAttachments && message.link == null
+            if (inlineTime) {
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Box(Modifier.weight(1f, fill = false)) { RichMessage(message.text.orEmpty(), emptyList(), !selectionMode) }
+                    MessageStamp(message, Modifier.padding(start = 9.dp))
+                }
+            } else if (content != null) {
                 if (!message.removed && !message.text.isNullOrBlank()) {
                     RichMessage(content, message.extras.marks, !selectionMode)
                 } else {
@@ -1103,7 +1199,7 @@ private fun ConversationBubble(
             if (
                 !message.removed &&
                 message.hasAttachments &&
-                !showAttachments && sticker == null &&
+                !showAttachments && sticker == null && poll == null &&
                 !message.text.isNullOrBlank()
             ) {
                 Spacer(Modifier.height(5.dp))
@@ -1118,31 +1214,19 @@ private fun ConversationBubble(
             }
 
             if (!message.removed && !selectionMode) ReactionBar(message.extras.reactions, onReact, onDetails)
-            val time = conversationTime(message.time)
-
-            if (time.isNotBlank()) {
-                Spacer(Modifier.height(4.dp))
-
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement =
-                        Arrangement.spacedBy(5.dp)
-                ) {
-                    BasicText(
-                        if (message.edited && !message.removed) "изменено · $time" else time,
-                        style = TextStyle(
-                            color = conversationMuted,
-                            fontSize = 11.sp
-                        )
-                    )
-
-                    if (message.outgoing && !message.removed) {
-                        MessageAcceptedIndicator()
-                    }
-                }
-            }
+            if (!inlineTime) MessageStamp(message, Modifier.align(Alignment.End).padding(top = 2.dp))
         }
+    }
+}
+
+@Composable
+private fun MessageStamp(message: ConversationMessage, modifier: Modifier) {
+    val time = remember(message.time) { conversationTime(message.time) }
+    if (time.isBlank()) return
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        BasicText(if (message.edited && !message.removed) "изменено · $time" else time,
+            style = TextStyle(color = if (message.outgoing) Color(0xFFD5B886) else conversationMuted, fontSize = 11.sp))
+        if (message.outgoing && !message.removed) MessageAcceptedIndicator()
     }
 }
 
@@ -1192,10 +1276,15 @@ private fun HistoryLoadingIndicator() {
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun MessageComposer(
     text: String,
+    chat: Chat,
+    members: Map<String, String>,
+    onOptions: (mica.network.Delivery) -> Unit,
     draftKey: Pair<String, String?>,
+    input: MutableState<TextFieldValue>,
     marks: List<TextMark>,
     onMarks: (List<TextMark>) -> Unit,
     catalog: MessageCatalog,
@@ -1209,11 +1298,30 @@ private fun MessageComposer(
     sendingEnabled: Boolean,
     sending: Boolean
 ) {
-    var field by remember(draftKey) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    var field by input
     val value = if (field.text == text) field else TextFieldValue(text, TextRange(text.length))
     SideEffect { if (field.text != text) field = value }
     var picker by remember(draftKey) { mutableStateOf(false) }
-    if (picker) StickerPicker(catalog, recent, null, stickersAllowed && attachmentEnabled,
+    var deliveryOpen by remember(draftKey) { mutableStateOf(false) }
+    if (deliveryOpen) DeliveryDialog(onOptions) { deliveryOpen = false }
+    if (!sending && members.isNotEmpty() && value.selection.collapsed) {
+        val cursor = value.selection.start
+        val prefix = text.take(cursor)
+        val at = prefix.lastIndexOf('@')
+        if (at >= 0 && (at == 0 || prefix[at - 1].isWhitespace()) && cursor - at <= 48 &&
+            prefix.substring(at).none(Char::isWhitespace)) {
+            MentionSuggestions(members, catalog, prefix.substring(at + 1)) { id, name ->
+                val mention = "@" + name.take(100)
+                val next = text.replaceRange(at, cursor, "$mention ")
+                if (next.length <= 4096 && marks.size < 128) {
+                    field = TextFieldValue(next, TextRange(at + mention.length + 1))
+                    onTextChange(next)
+                    onMarks(adjustMarks(text, next, marks) + TextMark("USER_MENTION", at, mention.length, entityId = id.toLongOrNull()))
+                }
+            }
+        }
+    }
+    if (picker) StickerPicker(catalog, chat, recent, null, stickersAllowed && attachmentEnabled,
         insert = { emoji ->
             val start = value.selection.min
             val next = text.replaceRange(start, value.selection.max, emoji)
@@ -1223,8 +1331,10 @@ private fun MessageComposer(
             }
             picker = false
         }, send = { picker = false; onSendSticker(it) }, dismiss = { picker = false })
-    if (!sending) FormatBar(value, marks, onMarks)
     val canSend = sendingEnabled
+    val sendColor by animateColorAsState(if (canSend) conversationGold else Color(0xFF29292B),
+        tween(180), label = "Send color")
+    val scale by animateFloatAsState(if (canSend) 1f else .91f, tween(160), label = "Send scale")
 
     Row(
         modifier = Modifier
@@ -1243,7 +1353,7 @@ private fun MessageComposer(
             onClick = onOpenAttachments
         )
 
-        if (!sending) FeatureButton("☺", hint = "Эмодзи и стикеры") { picker = true }
+        if (!sending) SmileButton { picker = true }
         BasicTextField(
             value = value,
             onValueChange = {
@@ -1307,26 +1417,16 @@ private fun MessageComposer(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(
-                    if (canSend)
-                        Color(0xFF604828)
-                    else
-                        Color(0xFF292622)
-                )
-                .border(
-                    1.dp,
-                    if (canSend)
-                        conversationGold
-                    else
-                        Color(0xFF41372C),
-                    CircleShape
-                )
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .background(sendColor, CircleShape)
                 .semantics {
                     contentDescription = "Отправить сообщение"
                 }
-                .clickable(
+                .combinedClickable(
                     enabled = canSend,
                     role = Role.Button,
+                    onLongClickLabel = "Параметры отправки",
+                    onLongClick = if (draftKey.second == null) {{ deliveryOpen = true }} else null,
                     onClick = onSend
                 ),
             contentAlignment = Alignment.Center
@@ -1357,7 +1457,7 @@ private fun MessageComposer(
                 drawPath(
                     path = arrow,
                     color = if (canSend)
-                        conversationGold
+                        Color(0xFF251B10)
                     else
                         Color(0xFF80715E)
                 )

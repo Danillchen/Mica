@@ -24,3 +24,14 @@ internal fun refreshedConversation(
 
 internal fun historyBefore(messages: List<ConversationMessage>, before: Long): Long? =
     messages.mapNotNull { it.time }.filter { it > 0 && it < before }.minOrNull()
+
+/** Keep local edits and tombstones while using the refreshed reaction and poll counts. */
+internal fun refreshExtras(current: List<ConversationMessage>, fetched: List<ConversationMessage>): List<ConversationMessage> {
+    val snapshot = fetched.associateBy { it.id }
+    return current.map { message ->
+        val fresh = snapshot[message.id]
+        if (message.removed || fresh == null || fresh.removed) message else message.copy(
+            extras = message.extras.copy(reactions = fresh.extras.reactions, poll = fresh.extras.poll ?: message.extras.poll)
+        )
+    }
+}

@@ -36,7 +36,8 @@ internal object ChatSend {
         cid: Long,
         attachments: List<Value.Object> = emptyList(),
         replyId: BigInteger? = null,
-        marks: List<TextMark> = emptyList()
+        marks: List<TextMark> = emptyList(),
+        delivery: Delivery = Delivery()
     ): Value.Object {
 
         require(
@@ -52,6 +53,7 @@ internal object ChatSend {
                 (fields["_type"] as? Value.Text)?.value
             ) {
 
+                "POLL" -> attachments.size == 1 && text.isEmpty() && ChatTools.validPoll(attachment)
                 "STICKER" -> {
                     val id = (fields["stickerId"] as? Value.Integer)?.value
                     attachments.size == 1 && text.isEmpty() && fields.size == 2 &&
@@ -92,10 +94,14 @@ internal object ChatSend {
                 "cid" to Value.Integer(cid.toBigInteger()),
                 "elements" to MessageFeatures.elements(text, marks),
                 "attaches" to Value.Array(attachments)
-            ) + if (replyId == null) emptyMap() else mapOf(
+            ) + delivery.whenMillis?.let {
+                require(it > 0)
+                mapOf("delayedAttributes" to LocalContract.fields("timeToFire" to Value.Integer(it.toBigInteger()),
+                    "notifySender" to Value.Bool(true)))
+            }.orEmpty() + if (replyId == null) emptyMap() else mapOf(
                 "link" to LocalContract.fields("type" to Value.Text("REPLY"), "messageId" to Value.Integer(replyId))
             )),
-            "notify" to Value.Bool(true)
+            "notify" to Value.Bool(delivery.notify)
         ))
     }
 

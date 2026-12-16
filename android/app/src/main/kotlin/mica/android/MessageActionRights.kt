@@ -23,7 +23,7 @@ internal fun messageActionRights(chat: Chat, message: ConversationMessage): Mess
     val text = !message.text.isNullOrBlank()
     val owned = writable && message.outgoing
     return MessageActionRights(writable, text, text || message.hasAttachments ||
-        message.link?.kind == MessageLinkKind.Forward, owned && (text || message.hasAttachments),
+        message.link?.kind == MessageLinkKind.Forward, owned && message.extras.sticker == null && message.extras.poll == null && (text || message.hasAttachments),
         writable, owned, true)
 }
 
@@ -32,6 +32,7 @@ internal fun ConversationMessage.quoteText(): String = text?.takeIf { it.isNotBl
         attachments.any { it is ChatAttachment.Photo } -> "Фотография"
         attachments.any { it is ChatAttachment.File } -> "Документ"
         attachments.any { it is ChatAttachment.Video } -> "Видео"
+        extras.poll != null -> "Опрос: ${extras.poll.title}"
         extras.sticker != null -> "Стикер"
         hasAttachments -> "Вложение"
         else -> "Сообщение"

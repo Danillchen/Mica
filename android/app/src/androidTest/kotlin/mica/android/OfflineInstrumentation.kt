@@ -25,6 +25,7 @@ class OfflineInstrumentation : Instrumentation() {
     override fun onStart() {
         when (galleryMode) {
             "fixture" -> return GalleryScenario(this).run()
+            "chat-tools" -> return MessageActionsScenario(this).run(extended = true)
             "message-actions" -> return MessageActionsScenario(this).run()
             "reconnect" -> return ReconnectionScenario(this).run()
             "security" -> return SecurityScenario(this).run()

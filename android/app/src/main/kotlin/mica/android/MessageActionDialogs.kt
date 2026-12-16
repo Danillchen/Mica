@@ -62,6 +62,9 @@ internal fun MessageContextMenu(
     reactions: mica.network.ReactionSummary,
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
+    onPin: (() -> Unit)?,
+    onPack: (() -> Unit)?,
+    pinned: Boolean,
     onDismiss: () -> Unit,
     onReply: () -> Unit,
     onCopy: () -> Unit,
@@ -79,6 +82,8 @@ internal fun MessageContextMenu(
             ("Переслать" to onForward).takeIf { rights.forward },
             ("Изменить" to onEdit).takeIf { rights.edit },
             ("Удалить" to onDelete).takeIf { rights.delete },
+            onPin?.let { (if (pinned) "Открепить" else "Закрепить") to it },
+            onPack?.let { "Открыть набор" to it },
             ("Выбрать" to onSelect).takeIf { rights.select }
         )
         actions.forEach { (label, action) ->

@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import mica.network.*
 
 private val gold = Color(0xFFF1C67B)
@@ -60,6 +61,7 @@ private val emojiGroups = listOf(
 @Composable
 internal fun StickerPicker(
     catalog: MessageCatalog,
+    chat: Chat,
     recent: List<Sticker>,
     initialPack: Long?,
     sendEnabled: Boolean,
@@ -67,6 +69,9 @@ internal fun StickerPicker(
     send: (Sticker) -> Unit,
     dismiss: () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
+    var changing by remember { mutableStateOf(false) }
+    var favoriteError by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(initialPack == null) }
     var selected by remember { mutableStateOf<StickerPack?>(null) }
     var packs by remember { mutableStateOf(emptyList<StickerPack>()) }
@@ -85,7 +90,12 @@ internal fun StickerPicker(
         loading = true
         failed = false
         try {
-            var data = index ?: catalog.index()
+            var data = index ?: try { catalog.index() } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (initialPack == null) throw e
+                StickerIndex(listOf(initialPack), emptyList(), null)
+            }
             if (initialPack != null) data = data.copy(sets = (listOf(initialPack) + data.sets).distinct())
             if (data.sets.size <= page * 40 && data.marker != null) {
                 val more = catalog.page(requireNotNull(data.marker))
@@ -97,7 +107,7 @@ internal fun StickerPicker(
             if (page == 0 && selected == null) {
                 val serverRecent = catalog.stickers(data.recent.take(80))
                 stickers = (recent + serverRecent).distinctBy { it.id }
-                selected = packs.find { it.id == initialPack } ?: packs.firstOrNull().takeIf { stickers.isEmpty() }
+                selected = packs.find { it.id == initialPack } ?: packs.firstOrNull().takeIf { stickers.isEmpty() && retry == 0 }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
@@ -150,6 +160,24 @@ internal fun StickerPicker(
                     }
                     if ((index?.sets?.size ?: 0) > (page + 1) * 40 || index?.marker != null)
                         item { FeatureButton("Ещё наборы") { if (!loading) page++ } }
+                }
+                selected?.let { pack ->
+                    val saved = index?.favorites.orEmpty()
+                    val add = pack.id !in saved
+                    MessageActionText(if (add) "Добавить набор в избранное" else "Убрать набор из избранного", {
+                        changing = true
+                        favoriteError = false
+                        scope.launch {
+                            try {
+                                if (catalog.favorite(chat, pack.id, add)) {
+                                    index = index?.copy(favorites = if (add) saved + pack.id else saved - pack.id)
+                                } else favoriteError = true
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { favoriteError = true }
+                            finally { changing = false }
+                        }
+                    }, enabled = !changing && chat.canWriteMessages())
+                    if (favoriteError) BasicText("Не удалось изменить избранное", style = TextStyle(color = muted))
                 }
                 BasicTextField(query, { query = it.take(64) }, singleLine = true,
                     textStyle = TextStyle(color = white, fontSize = 15.sp), cursorBrush = SolidColor(gold),

@@ -12,7 +12,7 @@
         android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />
 
     <application android:networkSecurityConfig="@xml/mica_network_security" android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:theme="@style/MicaTheme" android:allowBackup="false" android:usesCleartextTraffic="false">
-        <activity android:launchMode="singleTop" android:name=".MainActivity" android:exported="true">
+        <activity android:windowSoftInputMode="adjustResize" android:launchMode="singleTop" android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

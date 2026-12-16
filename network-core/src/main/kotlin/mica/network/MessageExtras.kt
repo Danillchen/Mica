@@ -23,14 +23,15 @@ internal data class ReactionSummary(
 internal data class ReactionEvent(val chat: String, val id: String, val summary: ReactionSummary, val hasMine: Boolean)
 internal data class Sticker(val id: Long, val url: String?, val setId: Long? = null, val tags: List<String> = emptyList())
 internal data class StickerPack(val id: Long, val name: String, val ids: List<Long>)
-internal data class StickerIndex(val sets: List<Long>, val recent: List<Long>, val marker: Long?)
-internal data class TextMark(val type: String, val from: Int, val length: Int, val url: String? = null) {
+internal data class StickerIndex(val sets: List<Long>, val recent: List<Long>, val marker: Long?, val favorites: Set<Long> = emptySet())
+internal data class TextMark(val type: String, val from: Int, val length: Int, val url: String? = null, val entityId: Long? = null) {
     val end get() = from + length
 }
 internal data class MessageExtras(
     val reactions: ReactionSummary = ReactionSummary(),
     val sticker: Sticker? = null,
-    val marks: List<TextMark> = emptyList()
+    val marks: List<TextMark> = emptyList(),
+    val poll: ChatPoll? = null
 )
 
 internal object MessageFeatures {
@@ -111,9 +112,9 @@ internal object MessageFeatures {
             val from = row["from"].chatNumericId()?.takeIf { n -> n.signum() >= 0 && n.bitLength() < 31 }?.toInt() ?: return@mapNotNull null
             val len = row["length"].positive()?.takeIf { n -> n <= text.length }?.toInt() ?: return@mapNotNull null
             val url = row["attributes"].fields()["url"].text()?.takeIf(::webLink)
-            TextMark(type, from, len, url).takeIf { mark -> valid(text, mark) }
+            TextMark(type, from, len, url, row["entityId"].positive()).takeIf { mark -> valid(text, mark) }
         }
-        return MessageExtras(reactions(f["reactionInfo"]) ?: ReactionSummary(), sticker, marks)
+        return MessageExtras(reactions(f["reactionInfo"]) ?: ReactionSummary(), sticker, marks, ChatTools.pollIn(f))
     }
 
     fun webLink(url: String) = url.length <= 2048 && runCatching {
@@ -124,18 +125,19 @@ internal object MessageFeatures {
     fun valid(text: String, mark: TextMark): Boolean {
         if (mark.from < 0 || mark.length <= 0 || mark.length > text.length - mark.from) return false
         if (text[mark.from].isLowSurrogate() || text[mark.end - 1].isHighSurrogate()) return false
-        return mark.type in styles || mark.type == "USER_MENTION" ||
+        return mark.type in styles || (mark.type == "USER_MENTION" && (mark.entityId ?: 0L) > 0L) ||
             (mark.type == "LINK" && mark.url?.let(::webLink) == true)
     }
 
     fun elements(text: String, marks: List<TextMark>): Value.Array {
         require(marks.size <= 128)
         return Value.Array(marks.map { mark ->
-            require(valid(text, mark) && mark.type != "USER_MENTION")
+            require(valid(text, mark))
             Value.Object(buildMap {
                 put("type", Value.Text(mark.type))
                 put("from", num(mark.from.toLong()))
                 put("length", num(mark.length.toLong()))
+                if (mark.type == "USER_MENTION") put("entityId", num(requireNotNull(mark.entityId)))
                 if (mark.type == "LINK") put("attributes", LocalContract.fields("url" to Value.Text(requireNotNull(mark.url))))
             })
         })

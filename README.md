@@ -4,10 +4,15 @@ Lightweight independent MAX messenger client.
 
 Mimp includes a Compose messenger and a Kotlin/JVM console client. The app uses the DESKTOP device profile. Keep it until the owner explicitly requests a change. The existing package ID and storage keys are retained for updates. It uses a bounded MessagePack codec and an optional Rust/JNI transport adapted from Kolibri. The current development and test environment is Windows x64 with JDK 17.
 
+[Android app and messaging guide (Русский)](android/README.md) · [Development history](PROJECT_STATUS.md)
+
+The current build adds formatted text, individual code copying, emoji reactions, stickers, group mentions, pinning, message search, polls and delivery options. These flows use synthetic test data. See the Android guide for coverage and limitations.
+
 ## Project layout
 
 | Module | Purpose |
 | --- | --- |
+| [android](android/) | Compose conversations, editor, media and local session storage |
 | [protocol-core](protocol-core/) | Validated packet codec, request correlation and bounded event queues |
 | [network-core](network-core/) | Session management, JDK TLS and WebSocket adapters, Kolibri JNI adapter, local QR display and authorization diagnostics |
 | [third-party/kolibri](third-party/kolibri/) | Adapted Rust transport, original reference sources and upstream license notices |

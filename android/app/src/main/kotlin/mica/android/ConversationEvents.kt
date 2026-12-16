@@ -51,8 +51,6 @@ internal object ConversationEvents {
 
         val fields = message.fields
 
-
-
         val outerId = root.fields["chatId"]
         val innerId = fields["chatId"]
 

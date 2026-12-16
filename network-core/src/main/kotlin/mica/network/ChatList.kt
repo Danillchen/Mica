@@ -17,7 +17,9 @@ internal data class ChatSummary(
     val lastMessageTime: Long? = null,
     val isSelf: Boolean = false,
     val avatarUrl: String? = null,
-    val lastMessageId: BigInteger? = null
+    val lastMessageId: BigInteger? = null,
+    val pinnedMessage: MessagePin? = null,
+    val members: Map<String, String> = emptyMap()
 )
 
 internal class ChatSnapshot(
@@ -97,7 +99,8 @@ internal object ChatList {
                     ?.take(240)
                     ?.let(::safeTitle)
                     ?.takeIf { it.isNotBlank() }
-                    ?: if (MessageFeatures.parse(last).sticker != null) "Стикер"
+                    ?: if (ChatTools.pollIn(last) != null) "Опрос"
+                    else if (MessageFeatures.parse(last).sticker != null) "Стикер"
                     else if (last["attaches"].items().isNotEmpty())
                         "Вложение" else null
             }
@@ -109,7 +112,8 @@ internal object ChatList {
                 f["baseIconUrl"].text()
                     ?: other?.let { avatars[it] }
                     ?: f["baseRawIconUrl"].text(),
-                last["id"].chatNumericId())
+                last["id"].chatNumericId(), ChatTools.pin(f["pinnedMessage"]),
+                if (kind == ChatKind.GROUP) ChatTools.members(f["participants"], contacts, me) else emptyMap())
         }
         return ChatSnapshot(ChatFieldState.PRESENT, chats.values.toList(), skipped)
     }

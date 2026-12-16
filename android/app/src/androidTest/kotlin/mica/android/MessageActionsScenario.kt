@@ -21,7 +21,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private val context get() = test.targetContext
     private val wire = ActionsWire()
 
-    fun run() {
+    fun run(extended: Boolean = false) {
         val result = Bundle()
         var activity: Activity? = null
         var completed = false
@@ -36,6 +36,10 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             SystemClock.sleep(350)
             shell("input tap ${search.centerX()} ${search.bottom + 155}")
             waitFor("MICA_TEST_D original")
+            if (extended) {
+                verifyTools()
+                completed = true
+            } else {
             click("Копировать код")
             test.runOnMainSync {
                 val contents = context.getSystemService(ClipboardManager::class.java)?.primaryClip
@@ -130,6 +134,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             waitAbsent("MICA_TEST_D original")
             report("delete confirmation and rejection of stale original event")
             completed = true
+            }
         } catch (error: Throwable) {
             result.putString("stream", "\nFAIL ${error.message} at ${error.stackTrace.firstOrNull()}\n")
             runCatching { capture("failure") }
@@ -139,6 +144,65 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         }
         if (completed) result.putString("stream", "\nPASS isolated message management\n")
         test.finish(if (completed) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+    }
+
+    private fun verifyTools() {
+        longPress("MICA_TEST_D incoming")
+        click("Закрепить")
+        click("Закрепить без уведомления")
+        waitFor("Закреплено · MICA_TEST_D incoming")
+        click("Открепить сообщение")
+        click("Открепить")
+        waitAbsent("Закреплено · MICA_TEST_D incoming")
+        check(wire.requests.count { it.opcode == 55 } == 2)
+        report("pin and unpin")
+        click("Меню переписки")
+        click("Поиск сообщений")
+        enter("incoming")
+        click("Искать во всей истории")
+        waitFor("Найдено на сервере")
+        capture("search")
+        click("Закрыть окно")
+        waitFor("MICA_TEST_D original")
+        report("local and server search")
+        enter("hello code")
+        waitUntil("typed code") { nodes().any { it.isEditable && it.text?.toString() == "hello code" } }
+        val field = nodes().first { it.isEditable }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 6)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 10)
+        }))
+        click("Код")
+        capture("format")
+        longPress("Отправить сообщение")
+        click("Без звука")
+        click("Отправить сейчас")
+        waitUntil("silent formatted message") {
+            wire.requests.any { it.opcode == 64 && it.body.fields()["notify"] == Value.Bool(false) &&
+                MessageFeatures.parse(it.body.fields()["message"].fields()).marks == listOf(TextMark("MONOSPACED", 6, 4)) }
+        }
+        waitFor("hello code")
+        report("formatted selection and silent delivery")
+        click("Меню переписки")
+        click("Создать опрос")
+        waitFor("Отправить опрос")
+        for ((index, value) in listOf("Встреча?", "Пн", "Вт").withIndex()) {
+            val input = nodes().filter { it.isEditable }[index]
+            check(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }))
+            SystemClock.sleep(180)
+        }
+        click("Отправить опрос")
+        waitAbsent("Отправить опрос")
+        waitFor("Опрос · Голосов: 0")
+        SystemClock.sleep(650)
+        click("Пн")
+        click("Проголосовать")
+        waitUntil("poll vote") { wire.requests.any { it.opcode == 304 } }
+        waitFor("Опрос · Голосов: 1")
+        capture("poll")
+        report("create poll and vote")
     }
 
     private fun report(message: String) {
@@ -227,7 +291,7 @@ private class ActionsWire : WireTransport {
                 "profile" to LocalContract.fields("contact" to LocalContract.fields("id" to num(7))),
                 "chats" to Value.Array(listOf(
                     LocalContract.fields("id" to num(1), "type" to Value.Text("DIALOG"),
-                        "title" to Value.Text("Тест управления Mica"), "lastEventTime" to num(now)),
+                        "title" to Value.Text("Тест переписки Mimp"), "lastEventTime" to num(now)),
                     LocalContract.fields("id" to num(2), "type" to Value.Text("DIALOG"),
                         "participants" to LocalContract.fields("7" to num(1)))
                 ))
@@ -237,6 +301,9 @@ private class ActionsWire : WireTransport {
                     listOf(TextMark("MONOSPACED", "🧑‍💻 ".length, sampleCode.length)))),
                 msg(10, "MICA_TEST_D original", 7), msg(11, "MICA_TEST_D incoming", 8)
             )))
+            73 -> LocalContract.fields("result" to Value.Array(listOf(msg(14, "Найдено на сервере", 8))))
+            304 -> LocalContract.fields("state" to LocalContract.fields("total" to num(1), "result" to Value.Array(listOf(
+                LocalContract.fields("answerId" to num(1), "voteCount" to num(1), "options" to num(1))))))
             27 -> LocalContract.fields("sections" to Value.Array(listOf(LocalContract.fields(
                 "id" to Value.Text("NEW_STICKER_SETS"), "stickerSets" to Value.Array(listOf(num(9)))))))
             28 -> if (payload["type"] == Value.Text("STICKER_SET")) {
@@ -250,9 +317,15 @@ private class ActionsWire : WireTransport {
                 val message = payload["message"].fields()
                 val link = message["link"] ?: Value.Nil
                 val chat = (payload["chatId"] as Value.Integer).value.toLong()
+                val first = (message["attaches"] as? Value.Array)?.values?.firstOrNull().fields()
+                val extras = if (first["_type"] == Value.Text("POLL")) Value.Array(listOf(LocalContract.fields(
+                    "_type" to Value.Text("POLL"), "pollId" to num(33), "title" to Value.Text("Встреча?"),
+                    "answers" to Value.Array(listOf(LocalContract.fields("answerId" to num(1), "text" to Value.Text("Пн")),
+                        LocalContract.fields("answerId" to num(2), "text" to Value.Text("Вт"))))
+                ))) else message["attaches"] ?: Value.Array(emptyList())
                 LocalContract.fields("message" to msg(nextId++,
                     (message["text"] as? Value.Text)?.value ?: "MICA_TEST_D forwarded", 7, chat,
-                    "cid" to checkNotNull(message["cid"]), "link" to link))
+                    "cid" to checkNotNull(message["cid"]), "link" to link, "attaches" to extras))
             }
             67 -> LocalContract.fields("message" to msg(10,
                 (payload["text"] as Value.Text).value, 7, 1,

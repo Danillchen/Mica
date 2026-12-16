@@ -139,6 +139,7 @@ internal class ChatListEvents(
                 it is mica.network.ChatAttachment.Video
             } -> "Видео"
 
+            mica.network.ChatTools.pollIn(fields) != null -> "Опрос"
             mica.network.MessageFeatures.parse(fields).sticker != null -> "Стикер"
             hasAttachments -> "Вложение"
 
@@ -166,7 +167,16 @@ internal class ChatListEvents(
         val lowerBound = chat.unreadLowerBound ||
             (incoming && chat.unread == null)
 
+        val pinChange = (fields["attaches"] as? Value.Array)?.values.orEmpty().take(32)
+            .mapNotNull { (it as? Value.Object)?.fields }
+            .firstOrNull { it["_type"] == Value.Text("CONTROL") && it["event"] in setOf(Value.Text("pin"), Value.Text("unpin")) }
+        val pin = when (pinChange?.get("event")) {
+            Value.Text("unpin") -> null
+            Value.Text("pin") -> mica.network.ChatTools.pin(pinChange["pinnedMessage"]) ?: chat.pinnedMessage
+            else -> chat.pinnedMessage
+        }
         val updated = chat.copy(
+            pinnedMessage = pin,
             preview = preview,
             time = formatTime(time),
             messageTime = time,

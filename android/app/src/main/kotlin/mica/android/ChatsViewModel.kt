@@ -45,6 +45,8 @@ internal data class Chat(
     val messageTime: Long? = null,
     val lastMessageId: String? = null,
     val unreadLowerBound: Boolean = false,
+    val members: Map<String, String> = emptyMap(),
+    val pinnedMessage: MessagePin? = null,
     val kind: ChatKind = ChatKind.UNKNOWN
 )
 internal data class ChatScreen(
@@ -156,7 +158,8 @@ internal class ChatRepository(
         onProgress: (Float, Boolean) -> Unit,
         onSending: () -> Unit,
         replyId: java.math.BigInteger? = null,
-        marks: List<TextMark> = emptyList()
+        marks: List<TextMark> = emptyList(),
+        delivery: Delivery = Delivery()
     ): MessageSendResult {
         val active = network ?: throw java.io.IOException()
         val account = ownUserId
@@ -226,7 +229,7 @@ internal class ChatRepository(
         }
         currentCoroutineContext().ensureActive()
         checkConnection()
-        return sendText(chat, text, uploaded, active, onSending, replyId, marks = marks)
+        return sendText(chat, text, uploaded, active, onSending, replyId, marks = marks, delivery = delivery)
     }
 
     suspend fun resolveFileDownload(
@@ -745,7 +748,8 @@ internal class ChatRepository(
         onSending: () -> Unit = {},
         replyId: java.math.BigInteger? = null,
         forwardFrom: Pair<java.math.BigInteger, java.math.BigInteger>? = null,
-        marks: List<TextMark> = emptyList()
+        marks: List<TextMark> = emptyList(),
+        delivery: Delivery = Delivery()
     ): MessageSendResult = sendLock.withLock {
 
         if (
@@ -791,10 +795,13 @@ internal class ChatRepository(
                     return@runInterruptible MessageSendResult(SendState.REJECTED)
                 }
 
+                if (delivery.whenMillis != null && delivery.whenMillis <= System.currentTimeMillis()) {
+                    return@runInterruptible MessageSendResult(SendState.REJECTED)
+                }
                 submitted = true
                 val pending = active.request(
                     ChatSend.OPCODE,
-                    if (forwardFrom == null) ChatSend.requestBody(chatId, text, cid, attachments, replyId, marks)
+                    if (forwardFrom == null) ChatSend.requestBody(chatId, text, cid, attachments, replyId, marks, delivery)
                     else ChatMessageActions.forwardBody(chatId, forwardFrom.first, forwardFrom.second, cid),
                     10000
                 )
@@ -917,8 +924,13 @@ internal class ChatRepository(
         return count to SendState.ACCEPTED
     }
 
+    fun changePin(chatId: String, pin: MessagePin?) = synchronized(unreadStateLock) {
+        stateFlow.update { s -> s.copy(chats = s.chats.map { if (it.id == chatId) it.copy(pinnedMessage = pin) else it }) }
+    }
+
     suspend fun readChatFeature(opcode: Int, body: Value.Object): Value.Object {
-        require(opcode in setOf(MessageFeatures.SYNC, MessageFeatures.SECTION, MessageFeatures.ASSETS, MessageFeatures.DETAILS))
+        require(opcode in setOf(MessageFeatures.SYNC, MessageFeatures.SECTION, MessageFeatures.ASSETS, MessageFeatures.DETAILS,
+            ChatTools.POLLS, ChatTools.SEARCH, ChatTools.CONTACTS, ChatTools.HISTORY, 71))
         val active = checkNotNull(network)
         check(stateFlow.value.connection == Connection.Ready && active.state == ConnectionState.OPEN)
         return runInterruptible(Dispatchers.IO) {
@@ -1444,6 +1456,7 @@ internal class ChatRepository(
                         ?.takeIf { value -> value.bitLength() <= 63 }
                         ?.toLong(),
                 lastMessageId = it.lastMessageId?.toString(),
+                members = it.members, pinnedMessage = it.pinnedMessage,
                 kind = it.kind
             )
         }
@@ -1513,6 +1526,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     private val supervisor = ReconnectSupervisor()
     private val routes = if (testRepository != null) kotlinx.coroutines.flow.flowOf(RouteState(true))
         else defaultRoutes(application)
+    private val standalonePending = mutableSetOf<String>()
     private val unconfirmedClientIds = mutableMapOf<String, Long>()
     private var observedEpoch = 0L
 
@@ -1649,7 +1663,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
 
-    val messageCatalog = MessageCatalog(repository::readChatFeature)
+    val messageCatalog = MessageCatalog(repository::mutateMessage, repository::readChatFeature)
     private val draftMarks = mutableMapOf<String, List<TextMark>>()
     private val reactionUpdates = linkedMapOf<Pair<String, String>, ReactionSummary>()
     private val drafts = mutableMapOf<String, String>()
@@ -1725,6 +1739,24 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun pinMessage(message: ConversationMessage?, notify: Boolean) {
+        val opened = conversationFlow.value ?: return
+        val chat = opened.chat
+        if (!chat.canWriteMessages() || message?.removed == true) return
+        val id = if (message == null) null else message.id.toBigIntegerOrNull() ?: return
+        operate("pin:${chat.id}") {
+            val (result) = repository.mutateMessage(chat, ChatTools.PIN, ChatTools.pinRequest(chat.id.toBigInteger(), id, notify))
+            if (result == SendState.ACCEPTED) {
+                val pin = message?.let { MessagePin(it.id, it.quoteText()) }
+                repository.changePin(chat.id, pin)
+                conversationFlow.update { state ->
+                    if (state?.chat?.id == chat.id) state.copy(chat = state.chat.copy(pinnedMessage = pin)) else state
+                }
+            }
+            result
+        }
+    }
+
     fun react(message: ConversationMessage, emoji: String) {
         val opened = conversationFlow.value ?: return
         val chat = opened.chat
@@ -1751,6 +1783,12 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         event: ConversationEvent
     ) {
         rememberConversationEvent(event)
+        if (event.message.removed || event.message.edited && !event.message.preservesText) {
+            val pin = state.value.chats.find { it.id == event.chatId }?.pinnedMessage
+            if (pin?.id == event.message.id) {
+                repository.changePin(event.chatId, if (event.message.removed) null else pin.copy(text = event.message.quoteText()))
+            }
+        }
 
         val opened = conversationFlow.value ?: return
 
@@ -1835,7 +1873,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     fun updateMarks(marks: List<TextMark>) {
         val current = conversationFlow.value ?: return
-        if (current.sending || marks.size > 128 || marks.any { !MessageFeatures.valid(current.draft, it) || it.type == "USER_MENTION" }) return
+        if (current.sending || marks.size > 128 || marks.any { !MessageFeatures.valid(current.draft, it) }) return
         if (current.editing == null) draftMarks[current.chat.id] = marks
         conversationFlow.value = current.copy(marks = marks)
     }
@@ -1892,6 +1930,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
         unconfirmedDrafts.remove(current.chat.id)
         unconfirmedClientIds.remove(current.chat.id)
+        standalonePending.remove(current.chat.id)
 
         conversationFlow.value = current.copy(
             sendUnconfirmed = false,
@@ -2397,7 +2436,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun beginEdit(message: ConversationMessage) {
         val opened = conversationFlow.value ?: return
         if (opened.sending || !messageActionRights(opened.chat, message).edit) return
-        conversationFlow.value = opened.copy(editing = message, reply = null, draft = message.text.orEmpty(), marks = message.extras.marks.filterNot { it.type == "USER_MENTION" }, sendError = null)
+        conversationFlow.value = opened.copy(editing = message, reply = null, draft = message.text.orEmpty(), marks = message.extras.marks, sendError = null)
     }
 
     fun cancelMessageMode() {
@@ -2525,14 +2564,22 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun sendCurrentMessage() = sendMessage(null)
+    fun sendWithOptions(delivery: Delivery) = sendMessage(null, delivery = delivery)
+    fun sendPoll(poll: Value.Object) = sendMessage(null, poll = poll)
     fun sendSticker(sticker: Sticker) = sendMessage(sticker)
 
-    private fun sendMessage(sticker: Sticker?) {
+    private fun sendMessage(sticker: Sticker?, poll: Value.Object? = null, delivery: Delivery = Delivery()) {
         val current = conversationFlow.value ?: return
         val chat = current.chat
         val chatId = chat.id
-        if (sticker != null && (current.editing != null || sticker.id <= 0)) return
-        val text = if (sticker == null) current.draft else ""
+        val standalone = sticker != null || poll != null
+        if (standalone && current.editing != null || sticker != null && sticker.id <= 0) return
+        if (poll != null && !ChatTools.validPoll(poll)) return
+        if (delivery.whenMillis != null && delivery.whenMillis <= System.currentTimeMillis()) {
+            actionNotice("Выберите время в будущем.")
+            return
+        }
+        val text = if (!standalone) current.draft else ""
         current.editing?.let { editMessage(current, it); return }
         val replyId = current.reply?.id?.toBigIntegerOrNull()
         val attachments = outgoingAttachmentsFlow.value[chatId].orEmpty()
@@ -2546,7 +2593,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 ChatKind.DIALOG,
                 ChatKind.GROUP
             ) ||
-            !ChatSend.validContent(text, if (sticker == null) attachments.size else 1)
+            !ChatSend.validContent(text, if (!standalone) attachments.size else 1)
         ) return
 
         if (unconfirmedDrafts.containsKey(chatId)) return
@@ -2561,10 +2608,12 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 yield()
-                val response = if (sticker != null) {
+                val response = if (poll != null) {
+                    repository.sendText(chat, "", listOf(poll), replyId = replyId)
+                } else if (sticker != null) {
                     repository.sendText(chat, "", listOf(MessageFeatures.stickerBody(sticker.id)), replyId = replyId)
                 } else if (attachments.isEmpty()) {
-                    repository.sendText(chat, text, replyId = replyId, marks = current.marks)
+                    repository.sendText(chat, text, replyId = replyId, marks = current.marks, delivery = delivery)
                 } else {
                     repository.sendWithAttachments(
                         getApplication<Application>(), chat, text, attachments,
@@ -2576,7 +2625,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                             uploadJobs.remove(chatId)
                             uploadProgressFlow.update { it - chatId }
                         },
-                        replyId = replyId, marks = current.marks
+                        replyId = replyId, marks = current.marks, delivery = delivery
                     )
                 }
 
@@ -2587,9 +2636,11 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     SendState.REJECTED -> {
                         unconfirmedDrafts.remove(chatId)
                         unconfirmedClientIds.remove(chatId)
+                        standalonePending.remove(chatId)
                     }
 
                     SendState.UNCONFIRMED -> {
+                        if (standalone) standalonePending.add(chatId)
                         unconfirmedDrafts[chatId] = text
                         response.clientId?.let { unconfirmedClientIds[chatId] = it }
                     }
@@ -2606,8 +2657,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 }
 
                 if (result == SendState.ACCEPTED) {
-                    if (sticker == null && attachments.isNotEmpty()) clearOutgoingAttachments(chatId)
-                    if (sticker == null && drafts[chatId] == text) {
+                    if (!standalone && attachments.isNotEmpty()) clearOutgoingAttachments(chatId)
+                    if (!standalone && drafts[chatId] == text) {
                         draftMarks.remove(chatId)
                         drafts.remove(chatId)
                     }
@@ -2626,12 +2677,16 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     )
                 }
 
-                val delivered = response.message?.let { msg ->
+                if (result == SendState.ACCEPTED && delivery.whenMillis != null) {
+                    actionNotice("Сообщение запланировано.")
+                    return@launch
+                }
+                val delivered = response.message?.takeUnless { poll != null && it.extras.poll == null }?.let { msg ->
                     if (msg.removed) msg else msg.copy(
-                        hasAttachments = msg.hasAttachments || sticker != null,
+                        hasAttachments = msg.hasAttachments || standalone,
                         extras = msg.extras.copy(
                             sticker = msg.extras.sticker ?: sticker,
-                            marks = msg.extras.marks.ifEmpty { if (sticker == null && msg.text == text) current.marks else emptyList() }
+                            marks = msg.extras.marks.ifEmpty { if (!standalone && msg.text == text) current.marks else emptyList() }
                         )
                     )
                 }
@@ -2737,6 +2792,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
         val generation = ++conversationGeneration
 
+        reactionUpdates.keys.removeAll { it.first == chat.id }
         val loading = ConversationState(
             chat = chat,
             draft = drafts[chat.id].orEmpty(), marks = draftMarks[chat.id].orEmpty(),
@@ -2933,18 +2989,25 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 if (generation != conversationGeneration || current.chat.id != chat.id ||
                     state.value.connection != Connection.Ready || state.value.sessionEpoch != screen.sessionEpoch) return@launch
                 val cid = unconfirmedClientIds[chat.id]
+                val refreshed = refreshExtras(current.messages, fetched)
+                val latestChat = state.value.chats.find { it.id == chat.id } ?: chat
                 val recovered = refreshedConversation(
-                    current, chat, mergeConversationMessages(current.messages, fetched), cid,
+                    current, latestChat, mergeConversationMessages(refreshed, fetched), cid,
                     fetched.any { it.outgoing && !it.removed && it.clientId != null && it.clientId == cid }
                 )
                 val confirmed = current.sendUnconfirmed && !recovered.sendUnconfirmed
                 if (confirmed) {
-                    if (unconfirmedDrafts[chat.id] == drafts[chat.id]) drafts.remove(chat.id)
+                    if (unconfirmedDrafts[chat.id] == drafts[chat.id]) {
+                        drafts.remove(chat.id)
+                        draftMarks.remove(chat.id)
+                    }
                     unconfirmedDrafts.remove(chat.id)
                     unconfirmedClientIds.remove(chat.id)
-                    clearOutgoingAttachments(chat.id)
+                    if (!standalonePending.remove(chat.id)) clearOutgoingAttachments(chat.id)
                 }
-                conversationFlow.value = recovered.copy(draft = when {
+                conversationFlow.value = recovered.copy(
+                    marks = if (recovered.editing == null) draftMarks[chat.id].orEmpty() else recovered.marks,
+                    draft = when {
                     confirmed || (current.editing != null && recovered.editing == null) -> drafts[chat.id].orEmpty()
                     else -> recovered.draft
                 })
@@ -3004,6 +3067,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         OutgoingPhotoThumbnails.clear()
         unconfirmedDrafts.clear()
         unconfirmedClientIds.clear()
+        standalonePending.clear()
         launchSupervisor(retry = false) {
             downloads.joinAll()
             fileTransfers.value = emptyMap()
@@ -3027,8 +3091,15 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 if (screen.connection != Connection.Ready) {
                     cancelPendingRead()
                 } else if (observedEpoch != screen.sessionEpoch) {
+                    reactionUpdates.clear()
                     observedEpoch = screen.sessionEpoch
                     if (conversationFlow.value != null) recoverConversation(screen)
+                } else {
+                    val open = conversationFlow.value ?: return@collect
+                    val latest = screen.chats.find { it.id == open.chat.id } ?: return@collect
+                    if (open.chat.pinnedMessage != latest.pinnedMessage) {
+                        conversationFlow.value = open.copy(chat = latest)
+                    }
                 }
             }
         }
