@@ -91,7 +91,7 @@ private fun OutgoingAttachmentCard(
                 )
             }
 
-            OutgoingAttachmentType.File -> {
+            OutgoingAttachmentType.File, OutgoingAttachmentType.Video, OutgoingAttachmentType.Voice -> {
 
                 OutgoingDocumentCard(
                     attachment = attachment

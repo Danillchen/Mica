@@ -99,6 +99,7 @@ internal object AttachmentSelection {
             )
         ) return null
 
+        if (type == OutgoingAttachmentType.Voice) return null
         val resolver = context.contentResolver
 
         try {
@@ -202,8 +203,16 @@ internal object AttachmentSelection {
                 width = options.outWidth
                 height = options.outHeight
 
+            } else if (type == OutgoingAttachmentType.Video) {
+                if (mime != "video/mp4" || size == null) return null
+                val metadata = android.media.MediaMetadataRetriever()
+                try {
+                    metadata.setDataSource(context, uri)
+                    width = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()
+                    height = metadata.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull()
+                    if (width == null || height == null || width !in 1..16384 || height !in 1..16384) return null
+                } finally { metadata.release() }
             } else {
-
                 // Verify that the URI is readable.
                 resolver.openInputStream(uri)
                     ?.use { }

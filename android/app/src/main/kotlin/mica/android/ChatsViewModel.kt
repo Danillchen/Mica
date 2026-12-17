@@ -104,11 +104,19 @@ internal class ChatRepository(
             CompletableDeferred<Unit>
         >()
 
+    private val mediaWaiters = java.util.concurrent.ConcurrentHashMap<
+        Pair<Network, java.math.BigInteger>, CompletableDeferred<Unit>>()
+
     private fun uploadReady(
         active: Network,
         packet: mica.protocol.Packet
     ) {
 
+        if (packet.opcode == ChatUpload.READY_OPCODE) {
+            val fields = (packet.body as? Value.Object)?.fields ?: return
+            val id = (fields["videoId"] ?: fields["audioId"]).chatNumericId()
+            if (id != null && "error" !in fields) mediaWaiters[active to id]?.complete(Unit)
+        }
         val fileId =
             ChatUpload.readyFileId(packet)
                 ?: return
@@ -120,7 +128,8 @@ internal class ChatRepository(
 
     private suspend fun uploadRequest(
         active: Network,
-        opcode: Int
+        opcode: Int,
+        body: Value.Object = ChatUpload.requestBody()
     ): mica.protocol.Packet =
         runInterruptible(Dispatchers.IO) {
 
@@ -132,8 +141,8 @@ internal class ChatRepository(
 
             val pending = active.request(
                 opcode,
-                ChatUpload.requestBody(),
-                10000
+                            body,
+            10000
             )
 
             try {
@@ -202,6 +211,29 @@ internal class ChatRepository(
                             ChatUpload.photoAttachment(
                                 OutgoingAttachmentUploader.photoToken(target.url, response.body)
                             )
+                        }
+                        OutgoingAttachmentType.Video, OutgoingAttachmentType.Voice -> {
+                            val voice = attachment.type == OutgoingAttachmentType.Voice
+                            val clip = attachment.recording
+                            require(if (voice) clip != null && text.isEmpty() && attachments.size == 1
+                                else clip == null && attachment.mimeType == "video/mp4")
+                            val target = checkNotNull(ChatUpload.mediaTarget(
+                                uploadRequest(active, ChatUpload.MEDIA_OPCODE, ChatUpload.mediaRequest(voice))))
+                            val key = active to target.id
+                            val signal = CompletableDeferred<Unit>()
+                            check(mediaWaiters.putIfAbsent(key, signal) == null)
+                            try {
+                                val hosts = if (voice) setOf("au2.oneme.ru", "au.oneme.ru") else setOf("omu.okcdn.ru")
+                                OutgoingAttachmentUploader.upload(context, attachment, target.url, hosts, progress)
+                                onProgress((offset + requireNotNull(attachment.size)).toFloat() / total, true)
+                                // Some voice uploads are ready without a separate processing event.
+                                withTimeoutOrNull(if (voice) 1_500L else 7_000L) { signal.await() }
+                                checkConnection()
+                                ChatUpload.mediaAttachment(target, clip?.duration, clip?.wave)
+                            } finally {
+                                mediaWaiters.remove(key, signal)
+                                signal.cancel()
+                            }
                         }
                         OutgoingAttachmentType.File -> {
                             val target = checkNotNull(ChatUpload.fileTarget(
@@ -2351,8 +2383,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
                     if (replaceExisting) {
 
-                        existing.forEach {
-
+                                                existing.forEach {
+                            it.recording?.discard()
                             OutgoingPhotoThumbnails.remove(
                                 it.id
                             )
@@ -2410,6 +2442,22 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    override fun onCleared() {
+        outgoingAttachmentsFlow.value.values.flatten().forEach { it.recording?.discard() }
+        super.onCleared()
+    }
+
+    fun stageVoice(chatId: String, clip: VoiceDraft): Boolean {
+        val state = conversationFlow.value ?: return false
+        if (state.chat.id != chatId || state.status != ConversationStatus.Ready || state.sending ||
+            state.sendUnconfirmed || state.draft.isNotEmpty() || state.editing != null ||
+            !state.chat.canWriteMessages() || chatId in preparingAttachments ||
+            outgoingAttachmentsFlow.value[chatId].orEmpty().isNotEmpty()) return false
+        val attachment = clip.attachment(getApplication<Application>())
+        outgoingAttachmentsFlow.update { it + (chatId to listOf(attachment)) }
+        return true
+    }
+
     fun removeOutgoingAttachment(
         chatId: String,
         attachmentId: String
@@ -2425,9 +2473,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             opened.sending
         ) return
 
-        OutgoingPhotoThumbnails.remove(
-            attachmentId
-        )
+        outgoingAttachmentsFlow.value[chatId]?.firstOrNull { it.id == attachmentId }?.recording?.discard()
+        OutgoingPhotoThumbnails.remove(attachmentId)
 
         outgoingAttachmentsFlow.update { current ->
 
@@ -2452,8 +2499,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
         outgoingAttachmentsFlow.value[
             chatId
-        ].orEmpty().forEach {
-
+                ].orEmpty().forEach {
+            it.recording?.discard()
             OutgoingPhotoThumbnails.remove(
                 it.id
             )
@@ -2606,6 +2653,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             val (count, result) = repository.forwardMessages(chat, destination, selected) { confirmed ->
                 applyConversationEvent(ConversationEvent(destination.id, confirmed))
                 repository.updateConfirmedPreview(destination.id, confirmed)
+            }
+            if (destination.isSelf && result == SendState.ACCEPTED && count == selected.size) {
+                actionNotice("Сохранено в избранном")
             }
             if (count > 0 && result != SendState.ACCEPTED) {
                 uncertainOperations.add(key)
@@ -3141,6 +3191,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         reactionUpdates.clear()
         draftMarks.clear()
         uncertainOperations.clear()
+        outgoingAttachmentsFlow.value.values.flatten().forEach { it.recording?.discard() }
         outgoingAttachmentsFlow.value = emptyMap()
         OutgoingPhotoThumbnails.clear()
         unconfirmedDrafts.clear()

@@ -9,6 +9,8 @@
         <domain includeSubdomains="false">a2.oneme.ru</domain>
         <domain includeSubdomains="false">a3.oneme.ru</domain>
 
+        <domain includeSubdomains="false">au2.oneme.ru</domain>
+
         <trust-anchors>
             <certificates src="system" />
             <certificates src="@raw/russian_trusted_root_ca" />

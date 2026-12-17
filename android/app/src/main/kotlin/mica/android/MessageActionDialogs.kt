@@ -64,7 +64,10 @@ internal fun MessageContextMenu(
     onForward: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
-    onSelect: () -> Unit
+    onSelect: () -> Unit,
+    onSave: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onSelectText: (() -> Unit)? = null
 ) {
     ActionPanel("Действия с сообщением", onDismiss) {
         if (onReact != null) ReactionPicker(reactions.mine) { onDismiss(); onReact(it) }
@@ -78,7 +81,10 @@ internal fun MessageContextMenu(
             MessageAction("Выбрать", Symbol.Select, onSelect).takeIf { rights.select },
             MessageAction("Кто отреагировал", Symbol.Smile, onDetails).takeIf { reactions.counts.isNotEmpty() },
             onPack?.let { MessageAction("Открыть набор", Symbol.Folder, it) },
-            MessageAction("Удалить", Symbol.Delete, onDelete).takeIf { rights.delete }
+            MessageAction("Удалить", Symbol.Delete, onDelete).takeIf { rights.delete },
+            onSave?.let { MessageAction("В избранное", Symbol.Folder, it) },
+            onSelectText?.let { MessageAction("Выделить текст", Symbol.Select, it) },
+            onShare?.let { MessageAction("Поделиться", Symbol.Arrow, it) }
         )
         val columns = if (LocalConfiguration.current.screenWidthDp >= 520) 3 else 2
         actions.chunked(columns).forEach { group ->
@@ -160,5 +166,17 @@ internal fun MessageComposerMode(
                 style = uiStyle(color = Palette.muted, fontSize = 13.sp))
         }
         IconControl(Symbol.Close, "Отмена", onClick = onCancel)
+    }
+}
+
+internal fun shareMessageText(context: android.content.Context, text: String) {
+    val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(android.content.Intent.EXTRA_TEXT, text)
+    }
+    try {
+        context.startActivity(android.content.Intent.createChooser(send, "Поделиться сообщением"))
+    } catch (_: android.content.ActivityNotFoundException) {
+        android.widget.Toast.makeText(context,"Нет приложений для отправки",android.widget.Toast.LENGTH_SHORT).show()
     }
 }

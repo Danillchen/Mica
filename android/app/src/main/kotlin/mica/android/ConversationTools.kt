@@ -74,7 +74,7 @@ internal fun MessageLookup(state: ConversationState, catalog: MessageCatalog, de
         catch (_: Exception) { failed = true }
         finally { loading = false }
     }
-    WorkspacePane(if (delayed) "Отложенные" else if (normal) "Поиск сообщений" else "Закреплённое сообщение", close) {
+    WorkspacePane(if (delayed) "Отложенные" else if (normal) "Поиск сообщений" else "Исходное сообщение", close) {
         if (normal) {
             SearchField(query, "Поиск в переписке") { query = it; attempt = 0 }
             MessageActionText("Искать во всей истории", { attempt++ }, enabled = !loading && query.isNotBlank())

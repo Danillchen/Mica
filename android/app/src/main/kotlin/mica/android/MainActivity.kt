@@ -130,6 +130,10 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+    private val outgoingVideoPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        completeAttachmentSelection(it, OutgoingAttachmentType.Video)
+    }
+
     private val outgoingDocumentPicker =
         registerForActivityResult(
             ActivityResultContracts.OpenMultipleDocuments()
@@ -166,8 +170,10 @@ class MainActivity : ComponentActivity() {
         }
         if (attachmentReplacementDialog?.isShowing == true) return
         val message = when (type) {
-            OutgoingAttachmentType.Photo -> "Заменить выбранные документы фотографиями?"
-            OutgoingAttachmentType.File -> "Заменить выбранные фотографии документами?"
+            OutgoingAttachmentType.Photo -> "Заменить вложения фотографиями?"
+            OutgoingAttachmentType.Video -> "Заменить вложения видео?"
+            OutgoingAttachmentType.File -> "Заменить вложения документами?"
+            OutgoingAttachmentType.Voice -> return
         }
         val dialog = android.app.AlertDialog.Builder(this, R.style.MimpDialog)
             .setTitle("Заменить вложения?")
@@ -224,6 +230,8 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                OutgoingAttachmentType.Video -> outgoingVideoPicker.launch(arrayOf("video/mp4"))
+                OutgoingAttachmentType.Voice -> { pendingAttachmentChatId = null; return }
                 OutgoingAttachmentType.File -> {
 
                     outgoingDocumentPicker.launch(
@@ -438,6 +446,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VoiceDraft.clearAbandoned(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
@@ -563,6 +572,7 @@ class MainActivity : ComponentActivity() {
                                         )
                                     }
                                 },
+                                onVoiceReady = { clip -> model.stageVoice(active.chat.id, clip) },
                                 outgoingAttachments =
                                     outgoingAttachments[
                                         active.chat.id

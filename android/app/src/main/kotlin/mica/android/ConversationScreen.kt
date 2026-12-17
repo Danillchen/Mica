@@ -76,6 +76,7 @@ internal fun ConversationScreen(
     onSelectAttachment: (OutgoingAttachmentType) -> Unit,
     onSelectPhotos: (List<android.net.Uri>) -> Unit,
     outgoingAttachments: List<OutgoingAttachment>,
+    onVoiceReady: (VoiceDraft) -> Boolean,
     onRemoveAttachment: (String) -> Unit,
     preparingAttachments: Boolean,
     uploadProgress: ChatsViewModel.UploadProgress?,
@@ -104,6 +105,7 @@ internal fun ConversationScreen(
     var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
     var sheetOpen by rememberSaveable(state.chat.id) { mutableStateOf(false) }
+    var textSelection by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     var forward by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
@@ -127,9 +129,10 @@ internal fun ConversationScreen(
     }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val hasActions = menuMessage != null || details != null || packId != null ||
+    val hasActions = textSelection != null || menuMessage != null || details != null || packId != null ||
         deleting.isNotEmpty() || pinTarget != null || unpin
     fun clearActions() {
+        textSelection = null
         menuId = null
         details = null
         pinTarget = null
@@ -172,8 +175,7 @@ internal fun ConversationScreen(
                 else listState.animateScrollToItem(index)
             }
         } else {
-            android.widget.Toast.makeText(context, "Оригинал недоступен в загруженной истории.",
-                android.widget.Toast.LENGTH_SHORT).show()
+            if (id.toBigIntegerOrNull() != null) lookup = id
         }
     }
 
@@ -538,6 +540,9 @@ internal fun ConversationScreen(
 
             menuMessage?.let { message ->
                 val rights = messageActionRights(state.chat, message)
+                val favorite = remember(destinationChats, state.chat.isSelf) {
+                    if (state.chat.isSelf) null else destinationChats.singleOrNull { it.isSelf && it.canWriteMessages() }
+                }
                 MessageContextMenu(
                     rights, reactions = message.extras.reactions,
                     onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
@@ -550,8 +555,26 @@ internal fun ConversationScreen(
                     onDismiss = { menuId = null }, onReply = { onReply(message) },
                     onCopy = { copyMessages(listOf(message)) }, onForward = { forward = listOf(message) },
                     onEdit = { onEdit(message) }, onDelete = { deleting = listOf(message) },
-                    onSelect = { toggleSelected(message.id) }
+                    onSelect = { toggleSelected(message.id) },
+                    onSave = favorite?.takeIf { rights.forward && connection == Connection.Ready }?.let { saved ->
+                        { onForwardMessages(listOf(message), saved) }
+                    },
+                    onShare = message.text?.takeIf { rights.copy }?.let { body ->
+                        { shareMessageText(context, body) }
+                    },
+                    onSelectText = if (rights.copy) {{ textSelection = message.id }} else null
                 )
+            }
+            textSelection?.let { id ->
+                val message = state.messages.firstOrNull { it.id == id && !it.removed }
+                val content = message?.text
+                if (content == null) LaunchedEffect(id) { textSelection = null }
+                else ActionPanel("Выделить текст", { textSelection = null }) {
+                    androidx.compose.foundation.text.selection.SelectionContainer {
+                        BasicText(content, Modifier.padding(Metrics.gap), style = Type.body)
+                    }
+                    MessageActionText("Копировать целиком", { copyMessages(listOf(message)); textSelection = null })
+                }
             }
 
             if (deleting.isNotEmpty()) {
@@ -625,7 +648,8 @@ internal fun ConversationScreen(
                     )
                 }
 
-                if (outgoingAttachments.isNotEmpty()) {
+                val voiceItem = outgoingAttachments.singleOrNull()?.takeIf { it.recording != null }
+                if (outgoingAttachments.isNotEmpty() && voiceItem == null) {
 
                     OutgoingAttachmentPanel(
                         attachments = outgoingAttachments,
@@ -693,8 +717,14 @@ internal fun ConversationScreen(
                     )
                 }
 
-                MessageComposer(
+                if (voiceItem != null && state.editing == null) {
+                    VoicePreview(checkNotNull(voiceItem.recording), { onRemoveAttachment(voiceItem.id) }, onSend,
+                        canSend = connection == Connection.Ready && screenActive && !state.loadingOlder &&
+                            !state.sendUnconfirmed && state.status == ConversationStatus.Ready, busy = state.sending)
+                } else MessageComposer(
                     text = state.draft,
+                    microphone = outgoingAttachments.isEmpty() && state.chat.canWriteMessages() && !sheetOpen,
+                    onVoiceReady = onVoiceReady, stopPlayback = player::stop,
                     chat = state.chat,
                     members = remember(state.chat.members, state.messages, profiles, group) {
                         if (!group) emptyMap() else buildMap {
@@ -1017,6 +1047,9 @@ private fun HistoryLoadingIndicator() = MicaLoadingIndicator(diameter = 22.dp)
 @Composable
 private fun MessageComposer(
     text: String,
+    microphone: Boolean,
+    onVoiceReady: (VoiceDraft) -> Boolean,
+    stopPlayback: () -> Unit,
     chat: Chat,
     members: Map<String, String>,
     onOptions: (mica.network.Delivery) -> Unit,
@@ -1042,6 +1075,18 @@ private fun MessageComposer(
     var deliveryOpen by remember(draftKey) { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
+    val canRecord = android.os.Build.VERSION.SDK_INT >= 29 && microphone &&
+        attachmentEnabled && text.isEmpty() && draftKey.second == null
+    val (capture, start) = rememberVoiceRecorder(chat.id, canRecord, onVoiceReady) {
+        stopPlayback()
+        picker = false
+        focus.clearFocus()
+        keyboard?.hide()
+    }
+    if (capture.recording) {
+        VoiceRecording(capture, onVoiceReady)
+        return
+    }
     if (deliveryOpen) {
         DeliveryDialog(onOptions) { deliveryOpen = false }
         return
@@ -1132,7 +1177,7 @@ private fun MessageComposer(
             keyboard?.hide()
             picker = !picker
         }
-        Box(
+        if (canRecord) VoiceMic(start) else Box(
             modifier = Modifier
                 .size(Metrics.touch)
                 .clip(Metrics.pill)

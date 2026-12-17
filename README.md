@@ -6,7 +6,7 @@ Mimp includes a Compose messenger and a Kotlin/JVM console client. The app uses 
 
 [Android app and messaging guide (Русский)](android/README.md) · [Development history](PROJECT_STATUS.md)
 
-Version 0.2.18 adds in-chat voice playback, a video player, group portraits and name lookup for authors outside the address book. Recently opened chats show a short in-memory preview while MAX refreshes history. The monochrome interface keeps grouped messages, code copying, formatting, mentions, reactions, stickers, polls and swipe actions. See the Android guide for coverage and limitations.
+Version 0.2.19 adds voice recording with preview on Android 10+, MP4 uploads, quick forwarding to Saved Messages, text selection and Android sharing. Voice playback, a video player, group portraits and name lookup for authors outside the address book are also supported. Recently opened chats show a short in-memory preview while MAX refreshes history. The monochrome interface keeps grouped messages, code copying, formatting, mentions, reactions, stickers, polls and swipe actions. See the Android guide for coverage and limitations.
 
 ## Project layout
 

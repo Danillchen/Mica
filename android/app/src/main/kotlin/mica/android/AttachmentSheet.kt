@@ -130,6 +130,7 @@ internal fun AttachmentSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SheetTab("Галерея", tab == photoType) { tab = photoType }
+                    SheetTab("Видео", false) { onSystemPicker(OutgoingAttachmentType.Video) }
                     SheetTab("Файлы", tab == OutgoingAttachmentType.File) { tab = OutgoingAttachmentType.File }
                 }
 

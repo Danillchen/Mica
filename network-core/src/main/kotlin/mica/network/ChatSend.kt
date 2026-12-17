@@ -60,6 +60,8 @@ internal object ChatSend {
                         id != null && id.signum() > 0 && id.bitLength() <= 63
                 }
 
+                "VIDEO" -> ChatUpload.validMedia(fields, false)
+                "AUDIO" -> attachments.size == 1 && text.isEmpty() && ChatUpload.validMedia(fields, true)
                 "PHOTO" -> {
 
                     val token =

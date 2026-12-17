@@ -327,7 +327,7 @@ internal object OutgoingAttachmentUploader {
 
                 connection.setRequestProperty(
                     "Content-Range",
-                    "0-${size - 1}/$size"
+                    (if (attachment.type == OutgoingAttachmentType.File) "" else "bytes ") + "0-${size - 1}/$size"
                 )
 
                 prefix = ByteArray(0)
@@ -369,7 +369,7 @@ internal object OutgoingAttachmentUploader {
             val status =
                 connection.responseCode
 
-            check(status == 200)
+            check(status == 200 || (attachment.type == OutgoingAttachmentType.Video && status == 201))
 
             val body =
                 if (photo) {

@@ -5,6 +5,8 @@ import java.util.UUID
 
 internal enum class OutgoingAttachmentType {
     Photo,
+    Video,
+    Voice,
     File
 }
 
@@ -27,7 +29,8 @@ internal class OutgoingAttachment(
     val height: Int? = null,
     val status: OutgoingAttachmentStatus =
         OutgoingAttachmentStatus.Ready,
-    val progress: Float? = null
+    val progress: Float? = null,
+    val recording: VoiceDraft? = null
 )
 
 internal object OutgoingAttachmentLimits {
@@ -62,8 +65,9 @@ internal object OutgoingAttachmentLimits {
             OutgoingAttachmentType.Photo ->
                 MAX_PHOTO_BYTES
 
-            OutgoingAttachmentType.File ->
-                MAX_FILE_BYTES
+            OutgoingAttachmentType.Video -> PlaybackSource.LIMIT
+            OutgoingAttachmentType.Voice -> 16L * 1024 * 1024
+            OutgoingAttachmentType.File -> MAX_FILE_BYTES
         }
 
         return size in 1L..limit
