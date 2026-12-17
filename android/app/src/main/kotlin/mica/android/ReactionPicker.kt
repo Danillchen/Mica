@@ -67,8 +67,13 @@ internal fun ReactionBar(summary: ReactionSummary, react: ((String) -> Unit)?, d
 internal fun ReactionDetails(catalog: MessageCatalog, chat: Chat, message: ConversationMessage, dismiss: () -> Unit) {
     var users by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var failed by remember { mutableStateOf(false) }
+    val profiles by catalog.people.entries.collectAsState()
     LaunchedEffect(chat.id, message.id) {
-        try { users = catalog.details(chat, message) }
+        try {
+            val result = catalog.details(chat, message)
+            users = result
+            catalog.people.resolve(result.map { it.first })
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
     }
@@ -83,7 +88,7 @@ internal fun ReactionDetails(catalog: MessageCatalog, chat: Chat, message: Conve
                         val who = when {
                             message.outgoing && message.senderId == id -> "Вы"
                             !message.outgoing && message.senderId == id && chat.kind == ChatKind.DIALOG -> chat.title
-                            else -> "ID $id"
+                            else -> chat.members[id]?.takeIf(String::isNotBlank) ?: profiles[id]?.name ?: "ID $id"
                         }
                         BasicText("$emoji   $who", Modifier.padding(8.dp), style = uiStyle(color = Palette.ink, fontSize = 16.sp))
                     }

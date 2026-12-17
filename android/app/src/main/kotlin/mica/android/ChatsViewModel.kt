@@ -75,6 +75,7 @@ internal class ChatRepository(
         val values = ArrayBlockingQueue<CharArray>(1)
     }
 
+    val catalog = MessageCatalog(::mutateMessage, ::readChatFeature)
     private val stateFlow = MutableStateFlow(ChatScreen())
     val state = stateFlow.asStateFlow()
 
@@ -930,7 +931,8 @@ internal class ChatRepository(
 
     suspend fun readChatFeature(opcode: Int, body: Value.Object): Value.Object {
         require(opcode in setOf(MessageFeatures.SYNC, MessageFeatures.SECTION, MessageFeatures.ASSETS, MessageFeatures.DETAILS,
-            ChatTools.POLLS, ChatTools.SEARCH, ChatTools.CONTACTS, ChatTools.HISTORY, 71))
+            MessageFeatures.GET_REACTIONS,
+            ChatTools.POLLS, ChatTools.SEARCH, ChatTools.CONTACTS, ChatTools.HISTORY, 71, ChatMedia.VIDEO_PLAY, ChatMedia.AUDIO_PLAY))
         val active = checkNotNull(network)
         check(stateFlow.value.connection == Connection.Ready && active.state == ConnectionState.OPEN)
         return runInterruptible(Dispatchers.IO) {
@@ -1108,6 +1110,7 @@ internal class ChatRepository(
             check(network === active)
             check(active.state == ConnectionState.OPEN)
 
+            if ("contacts" in body.fields) catalog.people.seed(body)
             history.messages.map { message ->
                 ConversationMessage(
                     id = message.id.toString(),
@@ -1422,6 +1425,8 @@ internal class ChatRepository(
             try { store.save(replacement) } finally { replacement.fill(0) }
         }
         if (!stateFlow.value.hasSnapshot) connectionState(Connection.Syncing, resetAvailable = true)
+        catalog.people.clear()
+        catalog.people.seed(login.body)
         val profile = login.body.fields["profile"] as? Value.Object
         val contact = profile?.fields?.get("contact") as? Value.Object
 
@@ -1535,6 +1540,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     val conversation = conversationFlow.asStateFlow()
 
+    private val previews = RecentHistory()
     private var historyWork: Job? = null
     private var conversationGeneration = 0L
 
@@ -1663,7 +1669,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
 
-    val messageCatalog = MessageCatalog(repository::mutateMessage, repository::readChatFeature)
+    val messageCatalog = repository.catalog
     private val draftMarks = mutableMapOf<String, List<TextMark>>()
     private val reactionUpdates = linkedMapOf<Pair<String, String>, ReactionSummary>()
     private val drafts = mutableMapOf<String, String>()
@@ -1720,6 +1726,47 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     init {
         viewModelScope.launch { repository.reactions.collect(::updateReaction) }
+    }
+
+    private val reactionReads = mutableSetOf<Job>()
+
+    private fun cancelReactionReads() {
+        reactionReads.toList().forEach { it.cancel() }
+        reactionReads.clear()
+    }
+
+    private fun loadReactions(chat: Chat, messages: List<ConversationMessage>) {
+        val ids = messages.asReversed().filterNot { it.removed || it.partial }.map { it.id }.distinct()
+        if (ids.isEmpty()) return
+        val generation = conversationGeneration
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                for (batch in ids.chunked(40)) {
+                    val before = batch.associateWith { reactionUpdates[chat.id to it] }
+                    val received = try { messageCatalog.reactionPage(chat, batch) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (_: Exception) { return@launch }
+                    ensureActive()
+                    val state = conversationFlow.value ?: return@launch
+                    if (generation != conversationGeneration || state.chat.id != chat.id) return@launch
+                    if (received.isEmpty()) continue
+                    var changed = false
+                    val rows = state.messages.map { row ->
+                        val summary = received[row.id]
+                        // Keep notifications and taps that arrived while this page was in flight.
+                        if (summary == null || row.removed || summary == row.extras.reactions ||
+                            reactionUpdates[chat.id to row.id] !== before[row.id]) row
+                        else {
+                            changed = true
+                            row.copy(extras = row.extras.copy(reactions = summary))
+                        }
+                    }
+                    if (changed) conversationFlow.value = state.copy(messages = rows)
+                }
+            } finally { reactionReads.remove(coroutineContext.job) }
+        }
+        reactionReads.add(job)
+        job.start()
     }
 
     private fun updateReaction(event: ReactionEvent) {
@@ -1837,12 +1884,17 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         incoming: List<ConversationMessage>
     ): List<ConversationMessage> {
         val chatId = conversationFlow.value?.chat?.id
-        return ConversationMerge.merge(current, incoming).map { message ->
+        val combined = ConversationMerge.merge(current, incoming)
+        if (messageMutations.isEmpty() && reactionUpdates.isEmpty() && combined.none { it.partial && it.removed }) {
+            return combined
+        }
+        return combined.mapNotNull { message ->
             val mutation = chatId?.let { messageMutations[it to message.id] }
             val merged = if (mutation == null) message else ConversationMerge.reconcile(message, mutation)
+            if (merged.removed && merged.partial) return@mapNotNull null
             val reactions = chatId?.let { reactionUpdates[it to message.id] }
             if (reactions == null || merged.removed) merged else merged.copy(extras = merged.extras.copy(reactions = reactions))
-        }.filterNot { it.removed && it.partial }
+        }
     }
 
     private fun flushPendingLiveMessages() {
@@ -2787,14 +2839,32 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     fun openChat(chat: Chat) {
         cancelPendingRead()
+        cancelReactionReads()
         historyWork?.cancel()
         pendingLiveMessages.clear()
 
         val generation = ++conversationGeneration
 
+        val cached = previews.get(chat.id)
+        val preview = if (cached.isEmpty()) emptyList() else {
+            val joined = ConversationMerge.merge(cached, recentMessages(chat.id))
+            joined.mapNotNull { item ->
+                val key = chat.id to item.id
+                val updated = messageMutations[key]?.let { ConversationMerge.reconcile(item, it) } ?: item
+                val reaction = reactionUpdates[key]
+                when {
+                    updated.removed && updated.partial -> null
+                    reaction == null || updated.removed -> updated
+                    else -> updated.copy(extras = updated.extras.copy(reactions = reaction))
+                }
+            }.takeLast(20)
+        }
         reactionUpdates.keys.removeAll { it.first == chat.id }
         val loading = ConversationState(
             chat = chat,
+            messages = preview,
+            status = if (preview.isEmpty()) ConversationStatus.Loading else ConversationStatus.Ready,
+            refreshing = preview.isNotEmpty(),
             draft = drafts[chat.id].orEmpty(), marks = draftMarks[chat.id].orEmpty(),
             sending = chat.id in sendingChats,
             sendUnconfirmed =
@@ -2823,17 +2893,19 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 if (
                     generation == conversationGeneration &&
                     active?.chat?.id == chat.id &&
-                    active.status == ConversationStatus.Loading
+                    (active.status == ConversationStatus.Loading || active.refreshing)
                 ) {
                     conversationFlow.value = active.copy(
                         status = ConversationStatus.Ready,
+                        refreshing = false,
                         messages = mergeConversationMessages(
-                            messages,
+                            keepPreviewReactions(active.messages, messages),
                             recentMessages(chat.id)
                         )
                     )
 
                     flushPendingLiveMessages()
+                    loadReactions(latestChat, messages)
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -2843,10 +2915,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 if (
                     generation == conversationGeneration &&
                     active?.chat?.id == chat.id &&
-                    active.status == ConversationStatus.Loading
+                    (active.status == ConversationStatus.Loading || active.refreshing)
                 ) {
                     conversationFlow.value = active.copy(
-                        status = ConversationStatus.Error,
+                        status = ConversationStatus.Error, refreshing = false, messages = emptyList(),
                         error = "Не удалось загрузить сообщения."
                     )
                 }
@@ -2865,10 +2937,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             historyWork?.isActive == true
         ) return
 
-        val oldest = current.messages
-            .mapNotNull { it.time }
-            .filter { it > 0 }
-            .minOrNull()
+        val oldest = current.messages.firstNotNullOfOrNull { it.time?.takeIf { time -> time > 0 } }
 
         if (oldest == null) {
             conversationFlow.value = current.copy(
@@ -2901,16 +2970,17 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     return@launch
                 }
 
-                val page = HistoryPagination.merge(
-                    current = active.messages,
-                    older = older,
-                    oldest = oldest
-                )
+                val page = withContext(Dispatchers.Default) {
+                    HistoryPagination.merge(active.messages, older, oldest)
+                }
+                val currentPage = conversationFlow.value ?: return@launch
+                if (generation != conversationGeneration || currentPage.chat.id != current.chat.id) return@launch
 
-                val merged = mergeConversationMessages(page.messages, emptyList())
+                val merged = mergeConversationMessages(page.messages,
+                    if (currentPage.messages === active.messages) emptyList() else currentPage.messages)
                 val earlier = page.hasMore
 
-                conversationFlow.value = active.copy(
+                conversationFlow.value = currentPage.copy(
                     messages = merged,
                     loadingOlder = false,
                     hasMore = earlier,
@@ -2918,6 +2988,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 )
 
                 flushPendingLiveMessages()
+                loadReactions(current.chat, older)
 
             } catch (error: CancellationException) {
                 throw error
@@ -2944,8 +3015,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun closeChat() {
+        conversationFlow.value?.let(previews::remember)
         cancelPendingRead()
         conversationGeneration++
+        cancelReactionReads()
         historyWork?.cancel()
         pendingLiveMessages.clear()
         historyWork = null
@@ -2957,6 +3030,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val opened = conversationFlow.value ?: return
         val chat = screen.chats.firstOrNull { it.id == opened.chat.id } ?: opened.chat
         val generation = conversationGeneration
+        cancelReactionReads()
         historyWork?.cancel()
         historyWork = viewModelScope.launch {
             try {
@@ -3006,18 +3080,20 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     if (!standalonePending.remove(chat.id)) clearOutgoingAttachments(chat.id)
                 }
                 conversationFlow.value = recovered.copy(
+                    refreshing = false,
                     marks = if (recovered.editing == null) draftMarks[chat.id].orEmpty() else recovered.marks,
                     draft = when {
                     confirmed || (current.editing != null && recovered.editing == null) -> drafts[chat.id].orEmpty()
                     else -> recovered.draft
                 })
                 flushPendingLiveMessages()
+                loadReactions(chat, fetched)
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
                 val current = conversationFlow.value
                 if (generation == conversationGeneration && current?.chat?.id == chat.id) {
-                    conversationFlow.value = current.copy(loadingOlder = false,
+                    conversationFlow.value = current.copy(loadingOlder = false, refreshing = false,
                         sendError = current.sendError ?: "Не удалось обновить историю.")
                 }
             }
@@ -3058,6 +3134,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         downloads.forEach { it.cancel() }
         uploadJobs.values.toList().forEach { it.cancel() }
         closeChat()
+        previews.clear()
+        messageCatalog.people.clear()
         recentConversationEvents.clear()
         messageMutations.clear()
         reactionUpdates.clear()
@@ -3092,7 +3170,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     cancelPendingRead()
                 } else if (observedEpoch != screen.sessionEpoch) {
                     reactionUpdates.clear()
+                    previews.clear()
                     observedEpoch = screen.sessionEpoch
+                    viewModelScope.launch { AvatarImages.warm(getApplication<Application>(), screen.chats) }
                     if (conversationFlow.value != null) recoverConversation(screen)
                 } else {
                     val open = conversationFlow.value ?: return@collect

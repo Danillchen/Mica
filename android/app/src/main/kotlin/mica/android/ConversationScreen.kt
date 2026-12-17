@@ -5,7 +5,8 @@ import mica.network.ChatAttachment
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -108,6 +109,9 @@ internal fun ConversationScreen(
     var forward by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
     var deleting by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
     val context = LocalContext.current
+    val player = rememberChatPlayer(state.chat, catalog, screenActive)
+    LaunchedEffect(player, state.messages) { player.reconcile(state.messages) }
+    VideoOverlay(player)
     val draftKey = state.chat.id to state.editing?.id
     val input = remember(draftKey) { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
     val selected = remember(state.messages, selectedIds) {
@@ -203,10 +207,33 @@ internal fun ConversationScreen(
         derivedStateOf { listState.firstVisibleItemIndex > 2 }
     }
     val latestTimeline by rememberUpdatedState(timeline)
+    val profiles by catalog.people.entries.collectAsState()
+    // Resolve only the authors in and around the viewport. Never fetch the whole group.
+    LaunchedEffect(state.chat.id, group, screenActive, connection, listState) {
+        if (!group || !screenActive || connection != Connection.Ready) return@LaunchedEffect
+        // A pixel of scroll changes layoutInfo. Rebuild the author set only at row boundaries.
+        val bounds by derivedStateOf(structuralEqualityPolicy()) {
+            val visible = listState.layoutInfo.visibleItemsInfo
+            (visible.firstOrNull()?.index ?: 0) to ((visible.lastOrNull()?.index ?: 10) + 10)
+        }
+        snapshotFlow {
+            val messages = latestTimeline
+            val start = bounds.first.coerceIn(0, messages.size)
+            val end = bounds.second.coerceIn(start, messages.size)
+            buildSet {
+                for (index in start until end) {
+                    val item = messages[index]
+                    if (item.removed) continue
+                    if (!item.outgoing) item.senderId?.let(::add)
+                    if (item.link?.sourceName.isNullOrBlank()) item.link?.senderId?.toString()?.let(::add)
+                }
+            }
+        }.collect { ids -> catalog.people.resolve(ids) }
+    }
     val latestViewed by rememberUpdatedState(onMessageViewed)
     val covered = lookup != null || pollEditor || forward.isNotEmpty() || sheetOpen
     val ready = state.status == ConversationStatus.Ready
-    val allowReceipts = screenActive && !ghostMode && !covered && ready && !state.chat.isSelf
+    val allowReceipts = screenActive && !state.refreshing && !ghostMode && !covered && ready && !state.chat.isSelf
     LaunchedEffect(state.chat.id, allowReceipts) {
         if (!allowReceipts) return@LaunchedEffect
         snapshotFlow {
@@ -239,7 +266,7 @@ internal fun ConversationScreen(
         }
     }
     val latestLoadOlder by rememberUpdatedState(onLoadOlder)
-    val canLoad by rememberUpdatedState(ready && state.hasMore && !state.loadingOlder && !state.olderError)
+    val canLoad by rememberUpdatedState(ready && !state.refreshing && state.hasMore && !state.loadingOlder && !state.olderError)
     LaunchedEffect(state.chat.id) {
         var requested: String? = null
         snapshotFlow {
@@ -325,7 +352,9 @@ internal fun ConversationScreen(
                 }) {
                 when (state.status) {
                     ConversationStatus.Loading -> {
-                        BasicText(
+                        var show by remember(state.chat.id) { mutableStateOf(false) }
+                        LaunchedEffect(state.chat.id) { kotlinx.coroutines.delay(180); show = true }
+                        if (show) BasicText(
                             "Загрузка сообщений...",
                             modifier = Modifier.align(Alignment.Center),
                             style = uiStyle(
@@ -386,7 +415,13 @@ internal fun ConversationScreen(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = Metrics.inset),
                                 verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.Bottom)
                             ) {
-                                itemsIndexed(timeline, key = { _, item -> item.id }) { index, message ->
+                                itemsIndexed(timeline, key = { _, item -> item.id }, contentType = { _, item ->
+                                    when {
+                                        item.hasAttachments -> "media"
+                                        item.link != null -> "quote"
+                                        else -> "text"
+                                    }
+                                }) { index, message ->
                                     val previous = timeline.getOrNull(index + 1)
                                     val next = timeline.getOrNull(index - 1)
                                     val day = remember(message.time) { messageDay(message.time) }
@@ -397,8 +432,17 @@ internal fun ConversationScreen(
                                         if (firstOfDay && day != null) ConversationDateSeparator(day)
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
-                                            message = message, chat = state.chat, catalog = catalog,
+                                            message = message, chat = state.chat, catalog = catalog, player = player,
                                             joinedAbove = above, joinedBelow = below,
+                                            author = if (group && !message.outgoing)
+                                                profiles[message.senderId] else null,
+                                            bottomOfRun = !below || (group && !message.outgoing &&
+                                                remember(listState, index) {
+                                                    derivedStateOf { listState.firstVisibleItemIndex == index }
+                                                }.value),
+                                            sourceName = message.link?.senderId?.toString()?.let { id ->
+                                                state.chat.members[id]?.takeIf(String::isNotBlank) ?: profiles[id]?.name
+                                            },
                                             onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
                                             onDetails = { clearActions(); details = message },
                                             selected = message.id in selectedIds || menuMessage?.id == message.id,
@@ -412,7 +456,7 @@ internal fun ConversationScreen(
                                                 if (show) menuId = message.id
                                             }} else null,
                                             onSwipeReply = if (screenActive && selected.isEmpty() &&
-                                                messageActionRights(state.chat, message).reply) {{
+                                                !message.removed && state.chat.canWriteMessages()) {{
                                                     clearActions()
                                                     onReply(message)
                                                 }} else null,
@@ -642,8 +686,9 @@ internal fun ConversationScreen(
                 }
                 state.reply?.let {
                     val link = it.replyLink(state.chat)
+                    val source = link.sourceName ?: profiles[it.senderId]?.name
                     MessageComposerMode(
-                        link.sourceName?.let { name -> "Ответ • $name" } ?: "Ответ",
+                        source?.let { name -> "Ответ • $name" } ?: "Ответ",
                         it.quoteText(), onCancelMode, { jumpToMessage(it.id) }
                     )
                 }
@@ -651,10 +696,17 @@ internal fun ConversationScreen(
                 MessageComposer(
                     text = state.draft,
                     chat = state.chat,
-                    members = remember(state.chat, state.messages) {
-                        if (state.chat.kind == mica.network.ChatKind.GROUP)
-                            state.messages.filterNot { it.outgoing }.mapNotNull { it.senderId }.distinct().associateWith { "" } + state.chat.members
-                        else emptyMap()
+                    members = remember(state.chat.members, state.messages, profiles, group) {
+                        if (!group) emptyMap() else buildMap {
+                            for (item in state.messages.asReversed()) {
+                                val id = item.senderId ?: continue
+                                if (!item.outgoing && !item.removed) put(id, profiles[id]?.name.orEmpty())
+                                if (size >= 512) break
+                            }
+                            state.chat.members.forEach { (id, name) ->
+                                put(id, name.ifBlank { profiles[id]?.name.orEmpty() })
+                            }
+                        }
                     },
                     onOptions = onOptions,
                     draftKey = draftKey, input = input,
@@ -715,6 +767,7 @@ internal fun ConversationScreen(
 
 @Composable
 private fun ConversationBubble(
+    player: ConversationPlayer,
     message: ConversationMessage,
     chat: Chat,
     catalog: MessageCatalog,
@@ -723,6 +776,9 @@ private fun ConversationBubble(
     selected: Boolean,
     joinedAbove: Boolean,
     joinedBelow: Boolean,
+    author: Participant?,
+    bottomOfRun: Boolean,
+    sourceName: String?,
     selectionMode: Boolean,
     onSelect: () -> Unit,
     onMenu: (() -> Unit)?,
@@ -732,20 +788,34 @@ private fun ConversationBubble(
     onFileAction: ((ChatAttachment.File) -> Unit)? = null
 ) {
     val outgoing = message.outgoing
-    val maxBubble = (LocalConfiguration.current.screenWidthDp.dp * if (selectionMode) .71f else .81f).coerceAtMost(490.dp)
+    val groupIncoming = chat.kind == mica.network.ChatKind.GROUP && !outgoing && !message.removed
+    val sender = if (groupIncoming) chat.members[message.senderId]?.takeIf(String::isNotBlank)
+        ?: author?.name ?: "Участник" else null
+    val maxBubble = (LocalConfiguration.current.screenWidthDp.dp *
+        if (selectionMode && groupIncoming) .65f else if (selectionMode) .71f else .81f).coerceAtMost(490.dp)
+    val voice = message.attachments.singleOrNull() as? ChatAttachment.Audio
+    val voiceOnly = voice != null && message.text.isNullOrBlank() && !message.removed &&
+        message.extras.reactions.counts.isEmpty() && !message.edited
+    val bubbleWidth = if (voiceOnly && voice != null)
+        minOf(maxBubble, (208 + (voice.durationMs() / 1000).coerceAtMost(24) * 4).dp) else maxBubble
     val plainSticker = message.extras.sticker != null && message.text.isNullOrBlank() && message.link == null
-    val tint by animateColorAsState(
-        if (selected) Palette.hover else if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
-        else if (outgoing) Palette.hover else Palette.control, tween(Motion.normal), label = "Message selection")
+    val normalTint = if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
+        else if (outgoing) Palette.hover else Palette.control
+    val tint = if (selectionMode) animateColorAsState(
+        if (selected) Palette.hover else normalTint, tween(Motion.normal), label = "Message selection"
+    ).value else if (selected) Palette.hover else normalTint
     var drag by remember(message.id) { mutableFloatStateOf(0f) }
-    val returning = remember(message.id) { androidx.compose.animation.core.Animatable(0f) }
+    val returning = remember(message.id) { lazy(LazyThreadSafetyMode.NONE) {
+        androidx.compose.animation.core.Animatable(0f)
+    } }
     val scope = rememberCoroutineScope()
     fun release() {
         val from = drag
+        if (from == 0f) return
         scope.launch {
-            returning.snapTo(from)
+            returning.value.snapTo(from)
             drag = 0f
-            returning.animateTo(0f, tween(Motion.quick))
+            returning.value.animateTo(0f, tween(Motion.quick))
         }
     }
     val latestReply by rememberUpdatedState(onSwipeReply)
@@ -764,6 +834,14 @@ private fun ConversationBubble(
                 }
             }
         }
+        if (sender != null) {
+            Box(Modifier.width(42.dp).align(Alignment.Bottom)) {
+                if (bottomOfRun) Box(Modifier.size(33.dp).background(Palette.hover, Metrics.pill)
+                    .semantics { contentDescription = "Аватар · $sender" }, contentAlignment = Alignment.Center) {
+                    ProfilePicture(sender, author?.avatar, small = true)
+                }
+            }
+        }
         if (outgoing) Spacer(Modifier.weight(1f))
         val gesture = if (onSwipeReply == null) Modifier else Modifier.pointerInput(message.id) {
             var distance = 0f
@@ -779,6 +857,7 @@ private fun ConversationBubble(
         val actions = when {
             selectionMode -> Modifier
             onMenu != null -> Modifier.combinedClickable(
+                interactionSource = null, indication = null,
                 onClick = onMenu, onLongClickLabel = "Действия с сообщением", onLongClick = onMenu,
                 onDoubleClick = onReact?.let { react -> { react("👍") } }
             )
@@ -786,30 +865,32 @@ private fun ConversationBubble(
         }
         Column(
             Modifier
-                .widthIn(min = 62.dp, max = maxBubble)
-                .graphicsLayer { translationX = if (drag != 0f) drag else returning.value }
+                .widthIn(min = 62.dp, max = bubbleWidth)
+                .drawWithContent {
+                    // Translate during a swipe without allocating a graphics layer for every row.
+                    val x = if (drag != 0f) drag else if (returning.isInitialized()) returning.value.value else 0f
+                    if (x == 0f) drawContent() else translate(left = x) { this@drawWithContent.drawContent() }
+                }
                 .then(if (!joinedBelow && !plainSticker) Modifier.bubbleTail(outgoing, tint) else Modifier)
-                .clip(shape)
                 .then(gesture)
                 .then(actions)
-                .background(tint)
+                .background(tint, shape)
                 .then(if (selected) Modifier.border(Metrics.hairline, Palette.muted, shape) else Modifier)
                 .padding(
                     horizontal = 12.dp,
                     vertical = 7.dp
                 )
         ) {
-            if (!joinedAbove && chat.kind == mica.network.ChatKind.GROUP && !message.outgoing && !message.removed)
-                message.senderId?.let { id ->
-                    BasicText(chat.members[id]?.takeIf(String::isNotBlank) ?: "ID $id",
-                        style = uiStyle(color = Palette.ink, fontSize = 13.sp))
-                }
+            if (!joinedAbove && sender != null) {
+                BasicText(sender, Modifier.padding(bottom = 2.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = Type.sender)
+            }
             val messageLink = message.link
 
             if (!message.removed && messageLink != null) {
                 val isReply = messageLink.kind == mica.network.MessageLinkKind.Reply
-                val title = if (isReply) messageLink.sourceName ?: "Ответ на сообщение" else "Пересланное сообщение"
-                val detail = if (isReply) messageLink.previewText else messageLink.sourceName
+                val title = if (isReply) messageLink.sourceName ?: sourceName ?: "Ответ на сообщение" else "Пересланное сообщение"
+                val detail = if (isReply) messageLink.previewText else messageLink.sourceName ?: sourceName
                 Row(Modifier.width(IntrinsicSize.Max).height(IntrinsicSize.Min)
                     .clip(Metrics.compact).background(if (outgoing) Palette.line else Palette.hover)
                     .clickable(enabled = onQuote != null && !selectionMode) { onQuote?.invoke() }) {
@@ -833,11 +914,15 @@ private fun ConversationBubble(
 
             if (showAttachments) {
 
-                ConversationAttachments(
-                    attachments = message.attachments,
-                    fileTransfers = fileTransfers,
-                    onFileAction = onFileAction
-                )
+                Box {
+                    ConversationAttachments(
+                        player = player, messageId = message.id, interactive = !selectionMode,
+                        attachments = message.attachments,
+                        fileTransfers = fileTransfers,
+                        onFileAction = onFileAction
+                    )
+                    if (voiceOnly) MessageStamp(message, Modifier.align(Alignment.BottomEnd))
+                }
 
                 if (!message.text.isNullOrBlank()) {
                     Spacer(Modifier.height(6.dp))
@@ -896,8 +981,8 @@ private fun ConversationBubble(
                 )
             }
 
-            if (!message.removed && !selectionMode) ReactionBar(message.extras.reactions, onReact, onDetails)
-            if (!inlineTime) MessageStamp(message, Modifier.align(Alignment.End).padding(top = 2.dp))
+            if (!message.removed && !selectionMode && message.extras.reactions.counts.isNotEmpty()) ReactionBar(message.extras.reactions, onReact, onDetails)
+            if (!inlineTime && !voiceOnly) MessageStamp(message, Modifier.align(Alignment.End).padding(top = 2.dp))
         }
     }
 }

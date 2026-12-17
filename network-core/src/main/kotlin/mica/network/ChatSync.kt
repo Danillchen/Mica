@@ -36,7 +36,7 @@ internal object ChatSync {
         val names = mutableMapOf<BigInteger, String>()
         val avatars = mutableMapOf<BigInteger, String>()
         for (contact in body.fields["contacts"].items()) {
-            val id = contact.fields()["id"].integer() ?: continue
+            val id = contact.fields()["id"].chatNumericId() ?: continue
             if (id !in allowed) continue
             ChatList.contactAvatar(contact)?.let {
                 avatars.putIfAbsent(id, it)

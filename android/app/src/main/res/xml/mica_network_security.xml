@@ -4,6 +4,10 @@
     <domain-config cleartextTrafficPermitted="false">
 
         <domain includeSubdomains="false">fd2.oneme.ru</domain>
+        <domain includeSubdomains="false">a.oneme.ru</domain>
+        <domain includeSubdomains="false">a1.oneme.ru</domain>
+        <domain includeSubdomains="false">a2.oneme.ru</domain>
+        <domain includeSubdomains="false">a3.oneme.ru</domain>
 
         <trust-anchors>
             <certificates src="system" />

@@ -33,6 +33,7 @@ internal data class ConversationState(
     val messages: List<ConversationMessage> = emptyList(),
     val error: String? = null,
     val loadingOlder: Boolean = false,
+    val refreshing: Boolean = false,
     val hasMore: Boolean = true,
     val olderError: Boolean = false,
     val draft: String = "",

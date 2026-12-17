@@ -13,13 +13,19 @@ android {
         applicationId 'mica.android'
         minSdk 26
         targetSdk 36
-        versionCode 217
-        versionName '0.2.17-beta.2'
+        versionCode 218
+        versionName '0.2.18'
         testInstrumentationRunner 'mica.android.OfflineInstrumentation'
         ndk { abiFilters 'arm64-v8a', 'x86_64' }
     }
     sourceSets {
         main.jniLibs.srcDirs = [nativeRoot.get()]
+    }
+    // Explicit opt-in for upgrades from the existing Mimp beta signing identity.
+    // A normal release build stays unsigned until a distributor supplies a key.
+    if (providers.gradleProperty('mimpBetaUpdates').orNull == 'true') {
+        buildTypes.release.signingConfig = signingConfigs.debug
+        testBuildType 'release'
     }
     buildFeatures { compose true }
     compileOptions {

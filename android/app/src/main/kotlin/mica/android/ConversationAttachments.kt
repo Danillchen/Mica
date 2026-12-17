@@ -18,6 +18,7 @@ import mica.network.ChatAttachment
 @Composable
 internal fun ConversationAttachments(
     attachments: List<ChatAttachment>,
+    player: ConversationPlayer, messageId: String, interactive: Boolean,
     modifier: Modifier = Modifier,
     fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
     onFileAction: ((ChatAttachment.File) -> Unit)? = null
@@ -70,9 +71,8 @@ internal fun ConversationAttachments(
             key("other-$index") {
                 when (attachment) {
 
-                    is ChatAttachment.Video -> {
-                        AttachmentPlaceholder("Видео")
-                    }
+                    is ChatAttachment.Video, is ChatAttachment.Audio ->
+                        MediaTile(attachment, messageId, player, interactive)
 
                     is ChatAttachment.File -> {
                         val transfer =

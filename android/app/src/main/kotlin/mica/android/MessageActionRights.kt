@@ -31,6 +31,7 @@ internal fun ConversationMessage.quoteText(): String = text?.takeIf { it.isNotBl
     ?: when {
         attachments.any { it is ChatAttachment.Photo } -> "Фотография"
         attachments.any { it is ChatAttachment.File } -> "Документ"
+        attachments.any { it is ChatAttachment.Audio } -> "Голосовое сообщение"
         attachments.any { it is ChatAttachment.Video } -> "Видео"
         extras.poll != null -> "Опрос: ${extras.poll.title}"
         extras.sticker != null -> "Стикер"
@@ -46,7 +47,7 @@ internal fun ConversationMessage.replyLink(chat: Chat) = MessageLinkInfo(
     sourceName = when {
         outgoing -> "Вы"
         chat.kind == ChatKind.DIALOG -> chat.title
-        else -> null
+        else -> chat.members[senderId]?.takeIf(String::isNotBlank)
     },
     previewText = quoteText()
 )

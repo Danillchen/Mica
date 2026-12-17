@@ -176,10 +176,8 @@ internal object AttachmentImageLoader {
         // Exact host allowlist. No wildcard domains.
 
         if (
-            !uri.host.equals(
-                "i.oneme.ru",
-                ignoreCase = true
-            )
+            !uri.host.equals("i.oneme.ru", ignoreCase = true) &&
+            !uri.host.equals("iv.okcdn.ru", ignoreCase = true)
         ) return null
 
         val addresses =

@@ -8,6 +8,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.FrameMetrics
+import android.view.Window
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
@@ -21,8 +25,9 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private val context get() = test.targetContext
     private val wire = ActionsWire()
 
-    fun run(extended: Boolean = false, workspace: Boolean = false) {
+    fun run(extended: Boolean = false, workspace: Boolean = false, profiles: Boolean = false, interactive: Boolean = false) {
         wire.workspace = workspace
+        var leaveOpen = false
         val pins = if (workspace) LocalChatPins.read(context) else null
         val result = Bundle()
         var activity: Activity? = null
@@ -35,7 +40,11 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                 override fun clear() = Unit
             } }) { Network(wire, ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
             activity = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            if (workspace) {
+            if (profiles) {
+                verifyProfiles(activity, measure = !interactive)
+                if (interactive) { leaveOpen = true; return }
+                completed = true
+            } else if (workspace) {
                 verifyWorkspace()
                 completed = true
             } else {
@@ -149,12 +158,87 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             result.putString("stream", "\nFAIL ${error.message} at ${error.stackTrace.firstOrNull()}\n")
             runCatching { capture("failure") }
         } finally {
-            activity?.let { test.runOnMainSync { it.finish() } }
+            if (!leaveOpen) activity?.let { test.runOnMainSync { it.finish() } }
             if (pins != null) LocalChatPins.save(context, pins)
-            ChatsViewModel.testRepository = null
+            if (!leaveOpen) ChatsViewModel.testRepository = null
         }
         if (completed) result.putString("stream", "\nPASS isolated message management\n")
         test.finish(if (completed) Activity.RESULT_OK else Activity.RESULT_CANCELED, result)
+    }
+
+    private fun verifyProfiles(activity: Activity, measure: Boolean) {
+        val chat = "Дизайн продукта"
+        click(chat)
+        waitFor("Аватар · Лена Морозова")
+        waitFor("Кирилл Сергеев")
+        waitFor("Аватар · Кирилл Сергеев")
+        waitFor("Воспроизвести голосовое")
+        waitFor("🔥 2")
+        waitFor("👍 1")
+        check(wire.requests.any { it.opcode == 180 })
+        check(wire.requests.count { it.opcode == 32 } == 1)
+        capture("group")
+        click("Назад")
+        waitFor("Поиск по чатам")
+        waitAbsent("Успеваем к пятнице?")
+        wire.deferGroupHistory = true
+        click(chat)
+        waitUntil("request sent") { wire.delayedHistory != null }
+        val last = "Успеваем к пятнице?"
+        waitFor(last)
+        test.waitForIdleSync()
+        SystemClock.sleep(350)
+        val before = bounds(waitFor(last))
+        wire.releaseHistory()
+        test.waitForIdleSync()
+        SystemClock.sleep(450)
+        val after = bounds(waitFor(last))
+        check(before == after) { "Latest message shifted on refresh: $before -> $after" }
+        check(wire.requests.count { it.opcode == 32 } == 1)
+        report("group author names, avatar slots, voice control, cached profiles and stable preview before refresh")
+        if (measure) scrollGroup(activity)
+    }
+
+    private fun scrollGroup(activity: Activity) {
+        val screen = bounds(checkNotNull(ui.rootInActiveWindow))
+        val frames = CopyOnWriteArrayList<Long>()
+        val starts = CopyOnWriteArrayList<Long>()
+        val steps = listOf(FrameMetrics.UNKNOWN_DELAY_DURATION, FrameMetrics.INPUT_HANDLING_DURATION,
+            FrameMetrics.ANIMATION_DURATION, FrameMetrics.LAYOUT_MEASURE_DURATION, FrameMetrics.DRAW_DURATION,
+            FrameMetrics.SYNC_DURATION, FrameMetrics.COMMAND_ISSUE_DURATION, FrameMetrics.SWAP_BUFFERS_DURATION)
+        val sums = LongArray(steps.size)
+        val listener = Window.OnFrameMetricsAvailableListener { _, metrics, _ ->
+            val duration = metrics.getMetric(FrameMetrics.TOTAL_DURATION)
+            if (duration > 0) {
+                frames.add(duration / 1_000_000)
+                starts.add(metrics.getMetric(FrameMetrics.VSYNC_TIMESTAMP))
+                steps.forEachIndexed { i, step -> sums[i] += metrics.getMetric(step) }
+            }
+        }
+        test.runOnMainSync {
+            activity.window.addOnFrameMetricsAvailableListener(listener, Handler(Looper.getMainLooper()))
+        }
+        try {
+            repeat(3) {
+                shell("input swipe " + screen.centerX() + " " + screen.height()/4 + " " +
+                    screen.centerX() + " " + screen.height()*3/4 + " 550")
+            }
+            waitFor("К последнему сообщению")
+        } finally {
+            test.runOnMainSync { activity.window.removeOnFrameMetricsAvailableListener(listener) }
+        }
+        val intervals = starts.zipWithNext { left, right -> (right - left) / 1_000_000 }.sorted()
+        if (intervals.isNotEmpty()) report("frame intervals p50=" + intervals[intervals.size / 2] +
+            "ms p95=" + intervals[intervals.size * 95 / 100] + "ms")
+        val times = frames.sorted()
+        if (times.isNotEmpty()) report("scroll frames=" + times.size + " p50=" + times[times.size/2] +
+            "ms p95=" + times[times.size*95/100] + "ms over50=" + times.count { it > 50 } +
+            " avgMs(delay/input/anim/layout/draw/sync/issue/swap)=" +
+            sums.joinToString("/") { (it / times.size / 1_000_000).toString() })
+        click("К последнему сообщению")
+        waitFor("Успеваем к пятнице?")
+        waitAbsent("К последнему сообщению")
+        report("group scroll and return to latest")
     }
 
     private fun verifyWorkspace() {
@@ -416,6 +500,13 @@ private class ActionsWire : WireTransport {
             msg(80, "Уже отправила в общий чат.", 8)
         )
     }
+    @Volatile var deferGroupHistory = false
+    @Volatile var delayedHistory: ByteArray? = null
+    fun releaseHistory() {
+        deferGroupHistory = false
+        listener.binary(checkNotNull(delayedHistory))
+        delayedHistory = null
+    }
     val requests = CopyOnWriteArrayList<Packet>()
     private lateinit var listener: TransportListener
     private var nextId = 20L
@@ -439,7 +530,36 @@ private class ActionsWire : WireTransport {
                         "participants" to LocalContract.fields("7" to num(1)))
                 ))
             )
-            49 -> LocalContract.fields("messages" to Value.Array(if (workspace) sampleMessages() else listOf(
+            180 -> if (payload["chatId"] == num(3)) {
+                fun info(emoji: String, count: Long, mine: Boolean) = LocalContract.fields(
+                    "counters" to Value.Array(listOf(LocalContract.fields("reaction" to Value.Text(emoji),
+                        "count" to num(count)))), "totalCount" to num(count),
+                    "yourReaction" to if (mine) Value.Text(emoji) else Value.Nil)
+                LocalContract.fields("messagesReactions" to LocalContract.fields(
+                    "49" to info("🔥", 2, false), "50" to info("👍", 1, true)))
+            } else LocalContract.fields()
+            32 -> LocalContract.fields("contacts" to Value.Array(listOf(
+                LocalContract.fields("id" to num(8), "names" to Value.Array(listOf(
+                    LocalContract.fields("firstName" to Value.Text("Лена"), "lastName" to Value.Text("Морозова"))))),
+                LocalContract.fields("id" to num(9), "name" to Value.Text("Кирилл Сергеев"))
+            )))
+            49 -> if (workspace && payload["chatId"] == num(3)) LocalContract.fields("messages" to Value.Array(
+                List(40) { msg(it + 1L, "Макет · версия ${it + 1}", if (it % 2 == 0) 8 else 9, 3) } + listOf(
+                    msg(41,"Собрал новые экраны. Посмотрите, когда будет время.",9,3),
+                    msg(42,"Могу проверить на небольшом телефоне.",8,3),
+                    msg(43,"Уже открыла переписку.",8,3),
+                    msg(44,"Как теперь выглядит список чатов?",7,3),
+                    msg(45,"Значительно лучше. Названия читаются целиком.",8,3),
+                    msg(46,"А аватары видны?",7,3),
+                    msg(47,"Да, даже после перезапуска.",9,3),
+                    msg(48,"",9,3,"attaches" to Value.Array(listOf(LocalContract.fields(
+                        "_type" to Value.Text("AUDIO"), "audioId" to num(412), "duration" to num(17000),
+                        "wave" to Value.Binary(ByteArray(80) { i ->
+                            if (i % 19 < 4) 4 else (20 + i * 47 % 106).toByte()
+                        }))))),
+                    msg(49,"Осталось проверить на планшете.",8,3),
+                    msg(50,"Успеваем к пятнице?",8,3)
+                ))) else LocalContract.fields("messages" to Value.Array(if (workspace) sampleMessages() else listOf(
                 msg(9, "🧑‍💻 " + sampleCode, 8, 1, "elements" to MessageFeatures.elements("🧑‍💻 " + sampleCode,
                     listOf(TextMark("MONOSPACED", "🧑‍💻 ".length, sampleCode.length)))),
                 msg(10, "MICA_TEST_D original", 7), msg(11, "MICA_TEST_D incoming", 8)
@@ -475,7 +595,9 @@ private class ActionsWire : WireTransport {
                 "status" to Value.Text("EDITED"), "updateTime" to num(now + 50)))
             else -> LocalContract.fields()
         }
-        listener.binary(PacketCodec.encode(packet.copy(command = 1, body = body)))
+        val response = PacketCodec.encode(packet.copy(command = 1, body = body))
+        if (deferGroupHistory && packet.opcode == 49 && payload["chatId"] == num(3)) delayedHistory = response
+        else listener.binary(response)
         return CompletableFuture.completedFuture(Unit)
     }
     fun emitReactions() {

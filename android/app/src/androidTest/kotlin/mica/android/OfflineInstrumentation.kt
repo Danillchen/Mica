@@ -25,6 +25,8 @@ class OfflineInstrumentation : Instrumentation() {
     override fun onStart() {
         when (galleryMode) {
             "fixture" -> return GalleryScenario(this).run()
+            "profiles" -> return MessageActionsScenario(this).run(workspace = true, profiles = true)
+            "showcase" -> return MessageActionsScenario(this).run(workspace = true, profiles = true, interactive = true)
             "workspace" -> return MessageActionsScenario(this).run(workspace = true)
             "chat-tools" -> return MessageActionsScenario(this).run(extended = true)
             "message-actions" -> return MessageActionsScenario(this).run()

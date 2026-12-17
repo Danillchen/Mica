@@ -37,11 +37,12 @@ internal object ChatList {
     internal fun contactAvatar(contact: Value): String? =
         contact.fields()["baseUrl"].text()
             ?: contact.fields()["baseRawUrl"].text()
+            ?: contact.fields()["avatarUrl"].text()
 
-    internal fun contactName(contact: Value): String? = contact.fields()["names"].items()
+    internal fun contactName(contact: Value): String? = (contact.fields()["names"].items() + contact)
         .mapNotNull { name ->
             val f = name.fields()
-            val display = f["name"].text()?.trim()
+            val display = (f["name"].text() ?: f["displayName"].text())?.trim()
             val combined = listOfNotNull(f["firstName"].text()?.trim(), f["lastName"].text()?.trim())
                 .joinToString(" ").takeIf { it.isNotBlank() }
             when {
@@ -59,11 +60,11 @@ internal object ChatList {
         val raw = body.fields["chats"] ?: return ChatSnapshot(ChatFieldState.MISSING, emptyList())
         val items = (raw as? Value.Array)?.values
             ?: return ChatSnapshot(ChatFieldState.INVALID, emptyList())
-        val me = body.fields["profile"].fields()["contact"].fields()["id"].integer()
+        val me = body.fields["profile"].fields()["contact"].fields()["id"].chatNumericId()
         val contacts = mutableMapOf<BigInteger, String>()
         val avatars = mutableMapOf<BigInteger, String>()
         for (contact in body.fields["contacts"].items()) {
-            val id = contact.fields()["id"].integer() ?: continue
+            val id = contact.fields()["id"].chatNumericId() ?: continue
             contactAvatar(contact)?.let { avatars.putIfAbsent(id, it) }
             val name = contactName(contact) ?: continue
             contacts.putIfAbsent(id, name)
@@ -101,6 +102,8 @@ internal object ChatList {
                     ?.takeIf { it.isNotBlank() }
                     ?: if (ChatTools.pollIn(last) != null) "Опрос"
                     else if (MessageFeatures.parse(last).sticker != null) "Стикер"
+                    else if (last["attaches"].items().any { it.fields()["_type"].text() == "VIDEO" }) "Видео"
+                    else if (last["attaches"].items().any { it.fields()["_type"].text() in listOf("AUDIO", "VOICE") }) "Голосовое сообщение"
                     else if (last["attaches"].items().isNotEmpty())
                         "Вложение" else null
             }

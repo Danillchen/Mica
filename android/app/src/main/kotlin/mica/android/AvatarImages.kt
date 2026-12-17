@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -22,6 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
@@ -51,11 +54,16 @@ internal object AvatarImages {
     private const val MAX_BYTES = 2 * 1024 * 1024
     private const val DISK_LIMIT = 32L * 1024 * 1024
     private const val TTL = 7L * 24 * 60 * 60 * 1000
-    private const val TARGET_SIZE = 256
+    private const val TARGET_SIZE = 192
 
     private val permits = Semaphore(4)
     private val lock = Any()
-    private var generation = 0L
+    @Volatile private var generation = 0L
+    private val slots = Array(48) { Mutex() }
+    private val failureUntil = LruCache<String, Long>(128)
+    private val diskReads = Semaphore(3)
+    internal val diskHits = java.util.concurrent.atomic.AtomicInteger()
+    internal val requests = java.util.concurrent.atomic.AtomicInteger()
 
     private data class Entry(
         val bitmap: Bitmap,
@@ -63,7 +71,7 @@ internal object AvatarImages {
     )
 
     private val memory = object : LruCache<String, Entry>(
-        8 * 1024 * 1024
+        16 * 1024 * 1024
     ) {
         override fun sizeOf(key: String, value: Entry): Int =
             value.bitmap.allocationByteCount
@@ -72,12 +80,17 @@ internal object AvatarImages {
     private fun directory(context: Context): File =
         File(context.cacheDir, "avatars-v1")
 
-    private fun key(address: String): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(address.toByteArray(Charsets.UTF_8))
-            .joinToString("") {
-                "%02x".format(it.toInt() and 0xff)
+    private fun key(address: String): String {
+        val hex = "0123456789abcdef"
+        val bytes = MessageDigest.getInstance("SHA-256").digest(address.toByteArray(Charsets.UTF_8))
+        return buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val value = byte.toInt() and 255
+                append(hex[value ushr 4])
+                append(hex[value and 15])
             }
+        }
+    }
 
     private fun fresh(created: Long): Boolean {
         val age = System.currentTimeMillis() - created
@@ -145,7 +158,8 @@ internal object AvatarImages {
     private fun saveDisk(
         dir: File,
         key: String,
-        bitmap: Bitmap
+        bitmap: Bitmap,
+        epoch: Long
     ) {
         if (!dir.exists() && !dir.mkdirs()) return
 
@@ -156,12 +170,12 @@ internal object AvatarImages {
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
 
-            if (saved && temp.length() <= MAX_BYTES) {
-                temp.renameTo(File(dir, "$key.png"))
+            synchronized(lock) {
+                if (epoch == generation && saved && temp.length() <= MAX_BYTES &&
+                    temp.renameTo(File(dir, "$key.png"))) trimDisk(dir)
             }
         } finally {
             temp.delete()
-            trimDisk(dir)
         }
     }
 
@@ -173,6 +187,7 @@ internal object AvatarImages {
         synchronized(lock) {
             generation++
             memory.evictAll()
+            failureUntil.evictAll()
             val dir = directory(context)
 
             if (dir.exists() && !dir.deleteRecursively()) {
@@ -183,68 +198,61 @@ internal object AvatarImages {
         }
     }
 
-    suspend fun load(
-        context: Context,
-        address: String
-    ): Bitmap? = withContext(Dispatchers.IO) {
+    // Preheat only existing files. Prefetching the list must not request off-screen photos.
+    suspend fun warm(context: Context, chats: List<Chat>) = withContext(Dispatchers.IO) {
+        val epoch = generation
+        for (chat in chats.take(18)) {
+            if (epoch != generation) break
+            val url = chat.avatarUrl ?: continue
+            if (cached(url) == null && allowedAvatarUrl(url) != null)
+                restore(directory(context), key(url), url, epoch)
+        }
+    }
 
-        val url = allowedAvatarUrl(address)
-            ?: return@withContext null
+    private suspend fun restore(dir: File, key: String, address: String, epoch: Long): Bitmap? {
+        val entry = diskReads.withPermit {
+            try { diskEntry(dir, key) } catch (_: Exception) { null } catch (_: OutOfMemoryError) { null }
+        } ?: return null
+        return synchronized(lock) {
+            if (epoch != generation) null else {
+                diskHits.incrementAndGet()
+                memory.put(address, entry)
+                entry.bitmap
+            }
+        }
+    }
 
-        val key = key(address)
-        val dir = directory(context)
-
-        val epoch = synchronized(lock) { generation }
-
-        permits.withPermit {
-            currentCoroutineContext().ensureActive()
-
-            val cached = synchronized(lock) {
-                if (epoch != generation) {
-                    null
-                } else {
-                    memoryEntry(address)?.also {
-                        NetDiagnostics.write("AVATAR_CACHE MEMORY_HIT")
-                    } ?: diskEntry(dir, key)?.also {
-                        memory.put(address, it)
-                        NetDiagnostics.write("AVATAR_CACHE DISK_HIT")
-                    }
+    suspend fun load(context: Context, address: String): Bitmap? {
+        cached(address)?.let { return it }
+        val epoch = generation
+        return withContext(Dispatchers.IO) {
+            val url = allowedAvatarUrl(address) ?: return@withContext null
+            // Serialize identical URLs, while unrelated disk reads can pass a slow network download.
+            slots[(address.hashCode() and Int.MAX_VALUE) % slots.size].withLock {
+                if (generation != epoch) return@withLock null
+                memoryEntry(address)?.let { return@withLock it.bitmap }
+                if ((failureUntil.get(address) ?: 0) > android.os.SystemClock.elapsedRealtime()) return@withLock null
+                val dir = directory(context)
+                val key = key(address)
+                restore(dir, key, address, epoch)?.let { return@withLock it }
+                val image = permits.withPermit {
+                    currentCoroutineContext().ensureActive()
+                    if (generation != epoch) return@withPermit null
+                    requests.incrementAndGet()
+                    try { download(url) } catch (_: OutOfMemoryError) { null }
                 }
-            }
-
-            if (cached != null) {
-                return@withPermit cached.bitmap
-            }
-
-            if (synchronized(lock) { epoch != generation }) {
-                return@withPermit null
-            }
-
-            val bitmap = try { download(url) } catch (_: OutOfMemoryError) { null }
-
-            currentCoroutineContext().ensureActive()
-
-            synchronized(lock) {
-                if (epoch != generation) {
-                    null
-                } else if (bitmap != null) {
-                    memory.put(
-                        address,
-                        Entry(bitmap, System.currentTimeMillis())
-                    )
-
-                    runCatching {
-                        saveDisk(dir, key, bitmap)
-                    }.onFailure {
-                        NetDiagnostics.write("AVATAR_CACHE WRITE_FAILED")
+                synchronized(lock) {
+                    if (generation != epoch) return@withLock null
+                    if (image == null) {
+                        failureUntil.put(address, android.os.SystemClock.elapsedRealtime() + 30_000L)
+                        return@withLock null
                     }
-
-                    NetDiagnostics.write("AVATAR_LOAD OK")
-                    bitmap
-                } else {
-                    NetDiagnostics.write("AVATAR_LOAD FAILED")
-                    null
+                    memory.put(address, Entry(image, System.currentTimeMillis()))
                 }
+                runCatching { saveDisk(dir, key, checkNotNull(image), epoch) }.onFailure {
+                    NetDiagnostics.write("AVATAR_CACHE WRITE_FAILED")
+                }
+                image.takeIf { generation == epoch }
             }
         }
     }
@@ -356,9 +364,12 @@ internal fun ChatAvatar(chat: Chat) {
         return
     }
 
-    val context = LocalContext.current.applicationContext
-    val address = chat.avatarUrl
+    ProfilePicture(chat.title, chat.avatarUrl)
+}
 
+@Composable
+internal fun ProfilePicture(title: String, address: String?, small: Boolean = false) {
+    val context = LocalContext.current.applicationContext
     var bitmap by remember(address) {
         mutableStateOf(address?.let(AvatarImages::cached))
     }
@@ -373,16 +384,16 @@ internal fun ChatAvatar(chat: Chat) {
         Image(
             bitmap = image.asImageBitmap(),
             contentDescription = null,
-            modifier = Modifier.fillMaxSize(),
+            modifier = if (small) Modifier.fillMaxSize().clip(Metrics.pill) else Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
     } else {
         BasicText(
-            text = remember(chat.title) {
-                chat.title.trim().split(' ').filter { it.isNotEmpty() }.take(2)
+            text = remember(title) {
+                title.trim().split(' ').filter { it.isNotEmpty() }.take(2)
                     .joinToString("") { String(Character.toChars(it.codePointAt(0))) }.uppercase()
             },
-            style = Type.body.copy(fontSize = 16.sp, color = accent),
+            style = Type.body.copy(fontSize = if (small) 12.sp else 16.sp, color = Palette.ink),
             maxLines = 1
         )
     }

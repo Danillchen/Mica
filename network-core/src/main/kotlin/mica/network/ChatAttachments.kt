@@ -23,6 +23,14 @@ internal sealed class ChatAttachment {
         val token: String?
     ) : ChatAttachment()
 
+    class Audio(
+        val id: BigInteger,
+        val url: String?,
+        val duration: Long?,
+        val token: String?,
+        val wave: ByteArray? = null
+    ) : ChatAttachment()
+
     class File(
         val id: BigInteger,
         val name: String,
@@ -165,6 +173,13 @@ internal object ChatAttachments {
                     height =
                         fields["height"].dimension()
                 )
+            }
+
+            "AUDIO", "VOICE" -> {
+                val id = fields["audioId"].positiveId() ?: return ChatAttachment.Unsupported()
+                ChatAttachment.Audio(id, fields["url"].httpsUrl(),
+                    fields["duration"].nonNegativeLong(), fields["token"].safeToken(),
+                    (fields["wave"] as? Value.Binary)?.bytes()?.takeIf { it.size in 2..1024 })
             }
 
             "VIDEO" -> {

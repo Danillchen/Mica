@@ -139,6 +139,8 @@ internal class ChatListEvents(
                 it is mica.network.ChatAttachment.Video
             } -> "Видео"
 
+            content.attachments.any { it is mica.network.ChatAttachment.Audio } -> "Голосовое сообщение"
+
             mica.network.ChatTools.pollIn(fields) != null -> "Опрос"
             mica.network.MessageFeatures.parse(fields).sticker != null -> "Стикер"
             hasAttachments -> "Вложение"

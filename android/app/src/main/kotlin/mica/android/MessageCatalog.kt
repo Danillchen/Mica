@@ -35,18 +35,42 @@ internal class MessageCatalog(
         }.distinctBy { it.id }.let { if (delayed) it.sortedBy(MessageHit::time) else it }
     }
 
-    suspend fun names(ids: List<String>): Map<String, String> {
-        val requested = ids.distinct().take(64)
-        if (requested.isEmpty()) return emptyMap()
-        val rows = fetch(ChatTools.CONTACTS, LocalContract.fields("contactIds" to Value.Array(
-            requested.map { Value.Integer(it.toBigInteger()) }))).fields["contacts"] as? Value.Array
-        return rows?.values.orEmpty().mapNotNull { contact ->
-            val id = (contact as? Value.Object)?.fields?.get("id").chatNumericId()?.toString()
-            if (id == null || id !in requested) return@mapNotNull null
-            val name = ChatList.contactName(contact)?.let(ChatList::safeTitle) ?: return@mapNotNull null
-            id to name
-        }.toMap()
+    val people = ParticipantDirectory(fetch)
+
+    /** MAX returns the page counters separately from the history response. */
+    suspend fun reactionPage(chat: Chat, ids: List<String>): Map<String, ReactionSummary> {
+        val wanted = ids.filter { id -> id.length in 1..20 && id.all { it in '0'..'9' } &&
+            id.first() != '0' }.distinct().take(40)
+        if (wanted.isEmpty()) return emptyMap()
+        val body = fetch(MessageFeatures.GET_REACTIONS, LocalContract.fields(
+            "chatId" to Value.Integer(chat.id.toBigInteger()),
+            "messageIds" to Value.Array(wanted.map { Value.Integer(it.toBigInteger()) })
+        ))
+        val rows = (body.fields["messagesReactions"] as? Value.Object)?.fields ?: return emptyMap()
+        return buildMap {
+            for (id in wanted) {
+                val info = rows[id] as? Value.Object ?: continue
+                val summary = if (info.fields.isEmpty()) ReactionSummary() else MessageFeatures.reactions(info)
+                if (summary != null) put(id, summary)
+            }
+        }
     }
+
+    suspend fun mediaUrl(chat: Chat, messageId: String, item: ChatAttachment): String {
+        val audio = item as? ChatAttachment.Audio
+        val op = if (audio != null) ChatMedia.AUDIO_PLAY else ChatMedia.VIDEO_PLAY
+        val response = try {
+            fetch(op, ChatMedia.request(chat.id, messageId, item))
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) { null }
+        return ChatMedia.select(response, audio != null)
+            ?: audio?.url?.takeIf { ChatMedia.allowed(it, true) }
+            ?: error("No supported media link")
+    }
+
+    suspend fun names(ids: List<String>): Map<String, String> =
+        people.resolve(ids).mapNotNull { (id, person) -> person.name?.let { id to it } }.toMap()
 
     suspend fun poll(chat: Chat, message: String, id: Long): ChatPoll {
         val body = fetch(ChatTools.POLLS, ChatTools.pollRequest(chat.id.toBigInteger(), message.toBigInteger(), id))

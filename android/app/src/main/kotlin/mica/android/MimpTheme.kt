@@ -82,6 +82,7 @@ internal object Type {
     val label = TextStyle(color = Palette.ink, fontFamily = mono, fontSize = 13.sp, lineHeight = 18.sp)
     val metadata = TextStyle(color = Palette.muted, fontFamily = mono, fontSize = 11.sp, lineHeight = 16.sp)
     val body = TextStyle(color = Palette.ink, fontFamily = inter, fontSize = 16.sp, lineHeight = 22.sp)
+    val sender = body.copy(fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold)
     val secondary = TextStyle(color = Palette.muted, fontFamily = inter, fontSize = 14.sp, lineHeight = 20.sp)
 }
 

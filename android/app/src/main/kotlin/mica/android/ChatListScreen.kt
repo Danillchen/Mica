@@ -16,7 +16,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -197,7 +199,7 @@ internal fun ChatListScreen(
                     ChatRow(
                         chat = chat, selected = selected?.id == chat.id, canDrag = query.isBlank() && chat.pinned && pinnedIds.size > 1,
                         modifier = if (draggedId == null && query.isBlank()) Modifier.animateItem(
-                            fadeInSpec = tween(Motion.quick), placementSpec = tween(Motion.normal), fadeOutSpec = tween(Motion.press)
+                            fadeInSpec = null, placementSpec = tween(Motion.normal), fadeOutSpec = null
                         ) else Modifier,
                         dragging = dragging, offset = { if (dragging) dragOffset else 0f },
                         open = {
@@ -257,18 +259,25 @@ private fun ChatRow(
     }, tween(Motion.quick), label = "Chat state")
     var swipe by remember { mutableFloatStateOf(0f) }
     var touching by remember { mutableStateOf(false) }
-    val x by animateFloatAsState(swipe, tween(if (touching) 0 else Motion.quick), label = "Return")
+    val x = animateFloatAsState(swipe, tween(if (touching) 0 else Motion.quick), label = "Return")
+    val revealed by remember { derivedStateOf { touching || x.value != 0f } }
     val latestToggle by rememberUpdatedState(togglePin)
     val pinLabel = if (chat.pinned) "Открепить" else "Закрепить"
     Box(modifier.fillMaxWidth().height(Metrics.chatHeight).zIndex(if (dragging) 2f else 0f)
-        .graphicsLayer { translationY = offset() }.clipToBounds().background(Palette.hover)) {
-        if (touching || x != 0f) {
+        .then(if (dragging) Modifier.graphicsLayer { translationY = offset() } else Modifier)
+        .then(if (revealed) Modifier.background(Palette.hover) else Modifier)) {
+        if (revealed) {
             Column(Modifier.width(88.dp).align(Alignment.CenterEnd), horizontalAlignment = Alignment.CenterHorizontally) {
                 LineIcon(if (chat.pinned) Symbol.Unpin else Symbol.Pin, 18.dp)
                 BasicText(pinLabel, style = Type.metadata.copy(color = Palette.ink))
             }
         }
-        Row(Modifier.fillMaxSize().graphicsLayer { translationX = if (touching) swipe else x }.background(background)
+        Row(Modifier.fillMaxSize().drawWithContent {
+            val delta = if (touching) swipe else x.value
+            if (delta == 0f) drawContent() else clipRect {
+                translate(left = delta) { this@drawWithContent.drawContent() }
+            }
+        }.background(background)
             .pointerInput(chat.id, chat.pinned) {
                 val width = 88.dp.toPx()
                 detectHorizontalDragGestures(

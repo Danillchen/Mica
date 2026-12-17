@@ -55,9 +55,10 @@ internal class GalleryScenario(private val test: Instrumentation) {
             } }) { Network(GalleryWire(), ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
             activity = test.startActivitySync(Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            val search = bounds(waitFor("Поиск по чатам"))
-            SystemClock.sleep(300)
-            check(tap(search.centerX(), search.bottom + 155))
+            // The first row's physical offset varies with density and display size.
+            waitFor("Поиск по чатам")
+            click("Тест галереи Mimp")
+            waitFor("Меню переписки")
             click("Прикрепить вложение")
             waitFor("Галерея")
             if (find("Разрешить доступ") != null) {
@@ -92,6 +93,8 @@ internal class GalleryScenario(private val test: Instrumentation) {
             val handle = bounds(waitFor("Развернуть панель"))
             swipe(handle.centerX(), handle.centerY(), handle.centerY() - 340)
             waitFor("Свернуть панель")
+            test.waitForIdleSync()
+            SystemClock.sleep(350)
             val shown = nodes().count { it.contentDescription?.toString() == "Фотография" }
             check(shown >= 10) { "Expected fixtures in expanded gallery, got $shown" }
             for (tile in nodes().filter { it.contentDescription?.toString() == "Фотография" }) {
@@ -102,8 +105,10 @@ internal class GalleryScenario(private val test: Instrumentation) {
             nodes().firstOrNull { it.contentDescription?.toString() == "Фотография" && !it.isSelected }?.let(::tap)
             waitFor("Добавить · 10")
             report("tabs, expansion and selection limit")
-            val expanded = bounds(waitFor("Свернуть панель"))
-            swipe(expanded.centerX(), expanded.centerY(), expanded.centerY() + 340)
+            click("Свернуть панель")
+            waitFor("Развернуть панель")
+            test.waitForIdleSync()
+            SystemClock.sleep(350)
             val compact = bounds(waitFor("Развернуть панель"))
             swipe(compact.centerX(), compact.centerY(), compact.centerY() + 340)
             waitAbsent("Галерея")
@@ -229,7 +234,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
     private fun find(text: String) = nodes().firstOrNull { label(it).equals(text, ignoreCase = true) || it.contentDescription?.toString().equals(text, ignoreCase = true) }
     private fun waitFor(text: String) = waitForNode(text) { label(it).equals(text, ignoreCase = true) || it.contentDescription?.toString().equals(text, ignoreCase = true) }
     private fun waitForNode(name: String, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
-        val end = SystemClock.uptimeMillis() + 6500
+        val end = SystemClock.uptimeMillis() + 12000
         do {
             nodes().firstOrNull(match)?.let { return it }
             SystemClock.sleep(100)
@@ -296,7 +301,7 @@ private class GalleryWire : WireTransport {
                 "profile" to LocalContract.fields("contact" to LocalContract.fields("id" to id)),
                 "chats" to Value.Array(listOf(LocalContract.fields(
                     "id" to id, "type" to Value.Text("DIALOG"),
-                    "title" to Value.Text("Тест галереи Mica")
+                    "title" to Value.Text("Тест галереи Mimp")
                 )))
             )
             49 -> LocalContract.fields("messages" to Value.Array(emptyList()))

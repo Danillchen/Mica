@@ -37,6 +37,7 @@ internal data class MessageExtras(
 internal object MessageFeatures {
     const val REACT = 178
     const val REMOVE = 179
+    const val GET_REACTIONS = 180
     const val CHANGED = 155
     const val DETAILS = 181
     const val SECTION = 26
