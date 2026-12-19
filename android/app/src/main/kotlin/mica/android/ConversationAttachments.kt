@@ -103,8 +103,8 @@ internal fun ConversationAttachments(
                                 transfer?.totalBytes,
                             downloadedFile =
                                 transfer?.downloadedFile,
-                            onAction = {
-                                onFileAction?.invoke(attachment)
+                            onAction = onFileAction?.takeIf { interactive }?.let { action ->
+                                { action(attachment) }
                             }
                         )
                     }

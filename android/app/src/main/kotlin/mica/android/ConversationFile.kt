@@ -121,12 +121,12 @@ internal fun ConversationFile(
     totalBytes: Long? = null,
     downloadedFile:
         AttachmentFileLoader.DownloadedFile? = null,
-    onAction: () -> Unit = {}
+    onAction: (() -> Unit)? = null
 ) {
 
     val context = LocalContext.current
 
-    var menuVisible by remember(attachment.id) {
+    var menuVisible by remember(attachment.id, downloadedFile, transferState, onAction != null) {
         mutableStateOf(false)
     }
 
@@ -136,6 +136,7 @@ internal fun ConversationFile(
 
     val canSave =
         transferState == FileTransferState.Downloaded &&
+        onAction != null &&
         downloadedFile != null &&
         activity != null
 
@@ -150,7 +151,7 @@ internal fun ConversationFile(
 
             onOpen = {
                 menuVisible = false
-                onAction()
+                onAction?.invoke()
             },
 
             onSave = {
@@ -173,10 +174,11 @@ internal fun ConversationFile(
         )
     }
 
-    val actionEnabled =
+    val actionEnabled = onAction != null && (
         transferState == FileTransferState.Available ||
-        transferState == FileTransferState.Downloaded ||
-        transferState == FileTransferState.Failed
+            transferState == FileTransferState.Downloaded ||
+            transferState == FileTransferState.Failed
+        )
 
     val subtitle = when (transferState) {
 
@@ -214,10 +216,10 @@ internal fun ConversationFile(
         }
 
         FileTransferState.Downloaded ->
-            "$sizeLabel · Открыть"
+            if (actionEnabled) "$sizeLabel · Открыть" else sizeLabel
 
         FileTransferState.Failed ->
-            "$sizeLabel · Повторить"
+            if (actionEnabled) "$sizeLabel · Повторить" else sizeLabel
 
         else -> sizeLabel
     }
@@ -233,7 +235,7 @@ internal fun ConversationFile(
             .combinedClickable(
                 enabled = actionEnabled,
                 role = Role.Button,
-                onClick = onAction,
+                onClick = { onAction?.invoke() },
                 onLongClick =
                     if (canSave) {
                         { menuVisible = true }

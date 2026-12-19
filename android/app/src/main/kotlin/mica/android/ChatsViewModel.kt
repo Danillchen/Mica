@@ -2199,9 +2199,41 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         get() = fileTransfers
 
     private val fileDownloadJobs = mutableMapOf<FileTransferKey, Job>()
+    private var downloadedFileValidation: Job? = null
 
     private val resolvingFiles =
         mutableSetOf<FileTransferKey>()
+
+    fun revalidateActiveDownloadedFiles() {
+        downloadedFileValidation?.cancel()
+        downloadedFileValidation = null
+        val chatId = conversationFlow.value?.chat?.id ?: return
+        val generation = conversationGeneration
+        val snapshot = fileTransfers.value.filter { (key, transfer) ->
+            key.chatId == chatId && transfer.state == FileTransferState.Downloaded
+        }
+        if (snapshot.isEmpty()) return
+
+        downloadedFileValidation = viewModelScope.launch {
+            val missing = withContext(Dispatchers.IO) {
+                missingDownloadedFileRecords(snapshot) { transfer ->
+                    ensureActive()
+                    transfer.downloadedFile?.let { DownloadedFilePresence(it.file, it.size) }
+                }
+            }
+            if (generation != conversationGeneration || conversationFlow.value?.chat?.id != chatId || missing.isEmpty()) return@launch
+            fileTransfers.update { current -> pruneMissingDownloadedFiles(current, missing) }
+        }
+    }
+
+    /** The ordinary Save action already observed this exact local copy missing or truncated. */
+    fun invalidateMissingDownloadedFile(downloaded: AttachmentFileLoader.DownloadedFile) {
+        val chatId = conversationFlow.value?.chat?.id ?: return
+        val missing = fileTransfers.value.filter { (key, transfer) ->
+            key.chatId == chatId && transfer.state == FileTransferState.Downloaded && transfer.downloadedFile === downloaded
+        }
+        if (missing.isNotEmpty()) fileTransfers.update { current -> pruneMissingDownloadedFiles(current, missing) }
+    }
 
     private fun updateFileTransfer(
         key: FileTransferKey,
@@ -2275,12 +2307,14 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             }
 
             fileTransfers.update { current ->
-                current - key
+                pruneMissingDownloadedFiles(current, mapOf(key to previous))
             }
 
             NetDiagnostics.write(
                 "FILE_ACTION CACHE_MISSING"
             )
+            actionNotice("Файл удалён из кеша. Скачайте его заново.")
+            return
         }
 
         if (!resolvingFiles.add(key)) return
@@ -2431,6 +2465,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                         )
                     )
                 }
+                // Reserving quota for this attempt may have evicted other completed documents.
+                revalidateActiveDownloadedFiles()
             }
         }
     }
@@ -3119,6 +3155,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         )
 
         conversationFlow.value = loading
+        revalidateActiveDownloadedFiles()
 
         historyWork = viewModelScope.launch {
             try {
@@ -3261,6 +3298,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         conversationFlow.value?.let(previews::remember)
         cancelPendingRead()
         conversationGeneration++
+        downloadedFileValidation?.cancel()
+        downloadedFileValidation = null
         cancelReactionReads()
         historyWork?.cancel()
         pendingLiveMessages.clear()

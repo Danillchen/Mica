@@ -362,6 +362,7 @@ class MainActivity : ComponentActivity() {
             downloaded.file.length() !=
                 downloaded.size
         ) {
+            if (archiveGeneration == null) model.invalidateMissingDownloadedFile(downloaded)
 
             Toast.makeText(
                 this,
@@ -684,6 +685,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
 
         super.onResume()
+        model.revalidateActiveDownloadedFiles()
         appUpdates.refreshInstallPermission()
 
         refreshGalleryAccess()
