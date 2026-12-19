@@ -193,6 +193,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     SystemClock.sleep(400)
                     waitAbsent("MICA_TEST_D original")
                     report("delete confirmation and rejection of stale original event")
+                    verifyRemovedSelectionDoesNotConsumeBack(opened)
                     completed = true
                 }
             }
@@ -523,6 +524,32 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitAbsent(loadOlder)
         waitFor("MICA_TEST_D original")
         report("explicit older-history control loads without a directional swipe")
+    }
+
+    private fun verifyRemovedSelectionDoesNotConsumeBack(activity: Activity) {
+        val incoming = "MICA_TEST_D incoming"
+        longPress(incoming)
+        click("Выбрать")
+        waitFor("1")
+        val model = AtomicReference<ChatsViewModel>()
+        val selected = AtomicReference<String>()
+        test.runOnMainSync {
+            val viewModel = ViewModelProvider(activity as MainActivity)[ChatsViewModel::class.java]
+            model.set(viewModel)
+            val message = checkNotNull(viewModel.conversation.value).messages
+                .single { it.text == incoming && !it.removed }
+            selected.set(message.id)
+            // Use the fixture-backed model, not the UI confirmation that clears local selection first.
+            viewModel.deleteMessages(listOf(message), forEveryone = false)
+        }
+        waitUntil("selected message disappears while selection was active") {
+            model.get().conversation.value?.messages?.none { it.id == selected.get() && !it.removed } == true
+        }
+        waitFor("Меню переписки")
+        shell("input keyevent KEYCODE_BACK")
+        waitFor("Поиск по чатам")
+        check(model.get().conversation.value == null)
+        report("deleting a selected message does not consume Back")
     }
 
     private fun report(message: String) {
