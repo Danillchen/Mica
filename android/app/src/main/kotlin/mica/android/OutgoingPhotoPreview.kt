@@ -3,6 +3,8 @@ package mica.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.LruCache
 import androidx.compose.foundation.Image
@@ -187,39 +189,41 @@ internal object OutgoingPhotoThumbnails {
                 )
             } ?: return null
 
-            val decodedEdge = maxOf(
-                decoded.width,
-                decoded.height
-            )
-
-            if (
-                decodedEdge <= TARGET_EDGE
-            ) {
-
-                return decoded
-            }
-
-            val ratio =
-                TARGET_EDGE.toFloat() /
-                    decodedEdge.toFloat()
-
-            val scaled =
+            val decodedEdge = maxOf(decoded.width, decoded.height)
+            val thumbnail = if (decodedEdge > TARGET_EDGE) {
+                val ratio = TARGET_EDGE.toFloat() / decodedEdge.toFloat()
                 Bitmap.createScaledBitmap(
                     decoded,
-                    (
-                        decoded.width * ratio
-                    ).toInt().coerceAtLeast(1),
-                    (
-                        decoded.height * ratio
-                    ).toInt().coerceAtLeast(1),
+                    (decoded.width * ratio).toInt().coerceAtLeast(1),
+                    (decoded.height * ratio).toInt().coerceAtLeast(1),
                     true
-                )
+                ).also { if (it !== decoded) decoded.recycle() }
+            } else decoded
 
-            if (scaled !== decoded) {
-                decoded.recycle()
+            if (bounds.outMimeType != "image/jpeg") return thumbnail
+            val orientation = PhotoOrientation.fromExif(
+                try {
+                    resolver.openInputStream(uri)?.use { input ->
+                        ExifInterface(input).getAttributeInt(
+                            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                        )
+                    } ?: ExifInterface.ORIENTATION_NORMAL
+                } catch (_: java.io.IOException) {
+                    ExifInterface.ORIENTATION_NORMAL
+                } catch (_: IllegalArgumentException) {
+                    ExifInterface.ORIENTATION_NORMAL
+                } catch (_: SecurityException) {
+                    ExifInterface.ORIENTATION_NORMAL
+                }
+            )
+            if (orientation == PhotoOrientation()) return thumbnail
+            val matrix = Matrix().apply {
+                setRotate(orientation.rotation.toFloat())
+                if (orientation.reflectX) postScale(-1f, 1f)
             }
-
-            return scaled
+            return Bitmap.createBitmap(
+                thumbnail, 0, 0, thumbnail.width, thumbnail.height, matrix, true
+            ).also { if (it !== thumbnail) thumbnail.recycle() }
 
         } catch (
             error: CancellationException

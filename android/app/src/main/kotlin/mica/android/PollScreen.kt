@@ -4,48 +4,282 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.CancellationException
 import mica.network.*
 import kotlinx.coroutines.launch
 
+private val PollAccent = Color(0xFF9AC7FA)
+private val PollDraftSaver = listSaver<PollDraft, String>(save = { it.save() }, restore = { PollDraft.restore(it) })
+
 @Composable
-internal fun PollEditor(send: (mica.protocol.Value.Object) -> Unit, close: () -> Unit) {
-    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
-    var question by remember { mutableStateOf("") }
-    var answers by remember { mutableStateOf(listOf("", "")) }
-    WorkspacePane("Новый опрос", close) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ToolInput(question, "Вопрос", 255) { question = it }
-            answers.forEachIndexed { i, answer ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) {
-                        ToolInput(answer, "Вариант ${i + 1}", 100) { text ->
-                            answers = answers.toMutableList().apply { set(i, text) }
+internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) -> Unit, close: () -> Unit) {
+    var draft by rememberSaveable(stateSaver = PollDraftSaver) { mutableStateOf(PollDraft()) }
+    var discard by rememberSaveable { mutableStateOf(false) }
+    var focusOption by remember { mutableStateOf<Int?>(null) }
+    var failedDraft by remember { mutableStateOf<PollDraft?>(null) }
+    val submission = remember { PollSubmission() }
+    val scroll = rememberScrollState()
+    val issue = draft.issue(canPublish)
+
+    fun requestClose() {
+        if (draft.hasContent) discard = true else close()
+    }
+
+    Dialog(
+        onDismissRequest = { if (discard) discard = false else requestClose() },
+        properties = DialogProperties(
+            dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false
+        )
+    ) {
+        val keyboard = LocalSoftwareKeyboardController.current
+        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+            val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+            Column(
+                Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(Palette.panel)
+                    .border(Metrics.hairline, Palette.line, shape)
+                    .semantics { paneTitle = if (discard) "Удалить черновик?" else "Новый опрос" }
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (!discard) Box(
+                        Modifier.size(36.dp).background(PollAccent.copy(alpha = .14f), Metrics.shape),
+                        contentAlignment = Alignment.Center
+                    ) { LineIcon(Symbol.Poll, 19.dp, PollAccent) }
+                    BasicText(
+                        if (discard) "Удалить черновик?" else "Новый опрос",
+                        Modifier.weight(1f).semantics { heading() },
+                        Type.body.copy(fontSize = 19.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold)
+                    )
+                    IconControl(
+                        Symbol.Close,
+                        if (discard) "Вернуться к редактированию" else "Закрыть опрос",
+                        Modifier.size(48.dp)
+                    ) {
+                        if (discard) discard = false else {
+                            keyboard?.hide()
+                            requestClose()
                         }
                     }
-                    if (answers.size > 2) FeatureButton("−", hint = "Удалить вариант ${i + 1}") {
-                        answers = answers.filterIndexed { index, _ -> index != i }
+                }
+                DividerLine()
+                if (discard) {
+                    Column(
+                        Modifier.weight(1f, fill = false).fillMaxWidth()
+                            .verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BasicText("Вопрос и варианты ответа не сохранятся.", style = Type.secondary)
+                        MenuRow("Продолжить редактирование", { discard = false })
+                        MenuRow("Удалить черновик", close, destructive = true, icon = Symbol.Delete)
+                    }
+                } else {
+                    val duplicates = remember(draft) { draft.duplicateIds }
+                    Column(
+                        Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        PollSectionLabel("Вопрос", "${draft.question.length}/${PollDraft.QUESTION_LIMIT}")
+                        PollInput(
+                            draft.question, "Вопрос", "Что хотите спросить?",
+                            { draft = draft.withQuestion(it) }, Modifier.fillMaxWidth(),
+                            emphasized = true, imeAction = ImeAction.Next
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        PollSectionLabel("Варианты ответа", "${draft.options.size}/${PollDraft.MAX_OPTIONS}")
+                        draft.options.forEachIndexed { index, option ->
+                            key(option.id) {
+                                val requester = remember { FocusRequester() }
+                                LaunchedEffect(focusOption) {
+                                    if (focusOption == option.id) {
+                                        requester.requestFocus()
+                                        keyboard?.show()
+                                        focusOption = null
+                                    }
+                                }
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        Modifier.size(24.dp).border(Metrics.hairline, Palette.muted, Metrics.pill)
+                                            .clearAndSetSemantics {},
+                                        contentAlignment = Alignment.Center
+                                    ) { BasicText((index + 1).toString(), style = Type.metadata) }
+                                    val label = "Вариант ${index + 1}"
+                                    PollInput(
+                                        option.text, label, label,
+                                        { draft = draft.withOptionText(option.id, it) },
+                                        Modifier.weight(1f).focusRequester(requester),
+                                        duplicate = option.id in duplicates,
+                                        imeAction = if (index < draft.options.lastIndex) ImeAction.Next else ImeAction.Done
+                                    )
+                                    if (draft.canRemove) IconControl(
+                                        Symbol.Delete, "Удалить вариант ${index + 1}",
+                                        Modifier.size(48.dp), color = Palette.muted
+                                    ) { draft = draft.removeOption(option.id) }
+                                }
+                            }
+                        }
+                        if (draft.canAdd) {
+                            Control(
+                                "Добавить вариант",
+                                {
+                                    val next = draft.addOption()
+                                    if (next !== draft) {
+                                        focusOption = next.options.last().id
+                                        draft = next
+                                    }
+                                },
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    BasicText("+", style = Type.body.copy(color = PollAccent, fontSize = 22.sp))
+                                    BasicText("Добавить вариант", style = Type.sender.copy(color = PollAccent))
+                                }
+                            }
+                        } else BasicText("Достигнут лимит в 10 вариантов.", style = Type.secondary)
+                        BasicText("Можно выбрать один ответ. Голоса могут быть видны участникам.", style = Type.secondary)
+                    }
+                    DividerLine()
+                    PollEditorFooter(issue, failedDraft == draft) {
+                        failedDraft = null
+                        when (submission.start(draft, canPublish) { ready ->
+                            send(ChatTools.createPoll(ready.question, ready.answers))
+                        }) {
+                            PollSubmission.Result.Started -> { keyboard?.hide(); close() }
+                            PollSubmission.Result.Failed -> { failedDraft = draft }
+                            PollSubmission.Result.Unavailable -> Unit
+                        }
                     }
                 }
             }
-            if (answers.size < 10) MessageActionText("＋ Добавить вариант", { answers = answers + "" })
-            BasicText("Один вариант ответа. Голоса могут быть видны участникам.", style = uiStyle(color = Palette.muted))
-            if (answers.all(String::isNotBlank) && answers.map { it.trim().lowercase() }.distinct().size != answers.size)
-                BasicText("Варианты должны различаться.", style = uiStyle(color = Palette.ink))
         }
-        val valid = question.isNotBlank() && answers.all(String::isNotBlank) &&
-            answers.map { it.trim().lowercase() }.distinct().size == answers.size
-        MessageActionText("Отправить опрос", { keyboard?.hide(); send(ChatTools.createPoll(question, answers)); close() }, enabled = valid)
     }
+}
+
+@Composable
+private fun PollEditorFooter(issue: PollDraft.Issue?, failed: Boolean, publish: () -> Unit) {
+    val hint = when (issue) {
+        PollDraft.Issue.Unavailable -> "Отправка пока недоступна. Можно редактировать опрос."
+        PollDraft.Issue.MissingQuestion -> "Введите вопрос."
+        PollDraft.Issue.MissingOption -> "Заполните все варианты или удалите лишние."
+        PollDraft.Issue.DuplicateOptions -> "Варианты ответа должны различаться."
+        null -> if (failed) "Не удалось отправить. Проверьте поля и попробуйте ещё раз." else null
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (hint != null) BasicText(
+            hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            Type.secondary.copy(
+                color = if (issue == PollDraft.Issue.DuplicateOptions || (issue == null && failed)) Palette.danger
+                else Palette.muted
+            )
+        )
+        val enabled = issue == null
+        val ink = if (enabled) Palette.canvas else Palette.muted
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Metrics.large)
+                .background(if (enabled) PollAccent else Palette.control)
+                .clickable(enabled = enabled, role = Role.Button, onClick = publish)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+        ) {
+            LineIcon(Symbol.Send, 18.dp, ink)
+            BasicText("Отправить опрос", style = Type.sender.copy(color = ink))
+        }
+    }
+}
+
+@Composable
+private fun PollSectionLabel(title: String, counter: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        BasicText(title, Modifier.weight(1f).semantics { heading() }, Type.sender.copy(color = PollAccent))
+        BasicText(counter, style = Type.metadata)
+    }
+}
+
+@Composable
+private fun PollInput(
+    text: String,
+    label: String,
+    placeholder: String,
+    onText: (String) -> Unit,
+    modifier: Modifier,
+    emphasized: Boolean = false,
+    duplicate: Boolean = false,
+    imeAction: ImeAction
+) {
+    var focused by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val shape = Metrics.shape
+    BasicTextField(
+        value = text,
+        onValueChange = onText,
+        singleLine = true,
+        textStyle = Type.body.copy(fontSize = if (emphasized) 18.sp else 16.sp),
+        cursorBrush = SolidColor(PollAccent),
+        keyboardOptions = KeyboardOptions(imeAction = imeAction),
+        keyboardActions = KeyboardActions(onNext = { focusManager.moveFocus(FocusDirection.Down) }),
+        modifier = modifier.onFocusChanged { focused = it.isFocused }
+            .semantics {
+                contentDescription = label
+                if (duplicate) this.error("Этот вариант повторяется")
+            },
+        decorationBox = { field ->
+            Box(
+                Modifier.fillMaxWidth().heightIn(min = if (emphasized) 56.dp else 48.dp)
+                    .background(Palette.control, shape)
+                    .border(
+                        if (focused || duplicate) 1.dp else Metrics.hairline,
+                        when {
+                            duplicate -> Palette.danger
+                            focused -> PollAccent
+                            else -> Palette.line
+                        }, shape
+                    ).padding(horizontal = 12.dp, vertical = 8.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (text.isEmpty()) BasicText(placeholder, Modifier.clearAndSetSemantics {}, Type.secondary)
+                field()
+            }
+        }
+    )
 }
 
 @Composable

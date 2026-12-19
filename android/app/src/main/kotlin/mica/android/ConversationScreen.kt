@@ -99,7 +99,7 @@ internal fun ConversationScreen(
     var details by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var tools by remember(state.chat.id) { mutableStateOf(false) }
     var lookup by remember(state.chat.id) { mutableStateOf<String?>(null) }
-    var pollEditor by remember(state.chat.id) { mutableStateOf(false) }
+    var pollEditor by rememberSaveable(state.chat.id) { mutableStateOf(false) }
     var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var unpin by remember(state.chat.id) { mutableStateOf(false) }
     var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
@@ -181,7 +181,12 @@ internal fun ConversationScreen(
 
     val canPublish = canReact && state.status == ConversationStatus.Ready && !state.sending &&
         state.editing == null && !state.loadingOlder && !state.sendUnconfirmed && !preparingAttachments
-    if (pollEditor && canPublish) PollEditor(onPoll) { keyboard?.hide(); pollEditor = false }
+    // Keep the draft open during a reconnect or history load; only publishing is gated.
+    if (pollEditor && screenActive) {
+        key(state.chat.id) {
+            PollEditor(canPublish = canPublish, send = onPoll) { keyboard?.hide(); pollEditor = false }
+        }
+    }
     lookup?.let {
         MessageLookup(state, catalog, it == "delayed", it.takeUnless { key -> key == "search" || key == "delayed" },
             ::jumpToMessage, { lookup = null })
@@ -720,7 +725,8 @@ internal fun ConversationScreen(
                 if (voiceItem != null && state.editing == null) {
                     VoicePreview(checkNotNull(voiceItem.recording), { onRemoveAttachment(voiceItem.id) }, onSend,
                         canSend = connection == Connection.Ready && screenActive && !state.loadingOlder &&
-                            !state.sendUnconfirmed && state.status == ConversationStatus.Ready, busy = state.sending)
+                            !state.sendUnconfirmed && state.status == ConversationStatus.Ready,
+                        busy = state.sending || !screenActive)
                 } else MessageComposer(
                     text = state.draft,
                     microphone = outgoingAttachments.isEmpty() && state.chat.canWriteMessages() && !sheetOpen,

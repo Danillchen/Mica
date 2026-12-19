@@ -12,6 +12,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -58,67 +64,93 @@ internal fun VoiceRecording(capture: VoiceCapture, save: (VoiceDraft) -> Boolean
 @Composable
 internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit, canSend: Boolean, busy: Boolean) {
     val owner = LocalLifecycleOwner.current
-    var player by remember(clip) { mutableStateOf<MediaPlayer?>(null) }
-    var playing by remember(clip) { mutableStateOf(false) }
-    var position by remember(clip) { mutableIntStateOf(0) }
-    var failed by remember(clip) { mutableStateOf(false) }
+    var state by remember(clip) { mutableStateOf(VoicePreviewPlayback.State()) }
+    val playback = remember(clip) {
+        VoicePreviewPlayback({ DraftMediaPlayer(clip.file.absolutePath) }) { state = it }
+    }
+    val phase = state.phase
+    val playing = phase == VoicePreviewPlayback.Phase.Playing
+    val preparing = phase == VoicePreviewPlayback.Phase.Preparing
+    val failed = phase == VoicePreviewPlayback.Phase.Failed
+    val canSeek = !busy && clip.duration > 0 && (playing || phase == VoicePreviewPlayback.Phase.Paused)
     val levels = remember(clip) { voiceLevels(clip.wave,36) }
-    fun close() {
-        val previous = player
-        player = null
-        playing = false
-        position = 0
-        previous?.release()
-    }
-    DisposableEffect(clip,owner) {
-        val listener = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) close() }
-        owner.lifecycle.addObserver(listener)
-        onDispose { owner.lifecycle.removeObserver(listener); close() }
-    }
-    LaunchedEffect(playing,busy) {
-        if (busy) close()
-        while (playing) {
-            position = runCatching { player?.currentPosition ?: 0 }.getOrDefault(0)
-            delay(150)
+
+    SideEffect { playback.setBlocked(busy) }
+    DisposableEffect(playback, owner) {
+        val listener = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) playback.close()
         }
+        owner.lifecycle.addObserver(listener)
+        onDispose { owner.lifecycle.removeObserver(listener); playback.close() }
     }
-    fun toggle() {
-        try {
-            val current = player
-            if (current == null) {
-                failed = false
-                val next = MediaPlayer()
-                player = next
-                next.setDataSource(clip.file.absolutePath)
-                next.setOnCompletionListener { if (it === player) close() }
-                next.setOnErrorListener { item,_,_ -> if(item === player) { close(); failed = true }; true }
-                next.setOnPreparedListener { if (it === player) { it.start(); playing = true } }
-                next.prepareAsync()
-            } else if (playing) { current.pause(); playing = false }
-            else { current.start(); playing = true }
-        } catch (_: Exception) { close(); failed = true }
+    LaunchedEffect(playback, playing, busy) {
+        if (playing && !busy) {
+            while (true) {
+                playback.poll()
+                delay(150)
+            }
+        }
     }
     Row(Modifier.fillMaxWidth().background(Palette.panel).padding(5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        IconControl(Symbol.Close, "Удалить запись", enabled = !busy) { close(); remove() }
-        Control(if (playing) "Пауза" else "Прослушать запись", ::toggle, enabled = !busy, shape = Metrics.pill) {
-            BasicText(if (playing) "Ⅱ" else "▶", style = Type.body)
+        IconControl(Symbol.Close, "Удалить запись", enabled = !busy) { playback.close(); remove() }
+        Control(
+            if (preparing) "Подготовка записи" else if (playing) "Пауза" else "Прослушать запись",
+            playback::toggle, enabled = !busy && !preparing, shape = Metrics.pill
+        ) {
+            BasicText(if (preparing) "…" else if (playing) "Ⅱ" else "▶", style = Type.body)
         }
-        Canvas(Modifier.weight(1f).height(38.dp).pointerInput(clip) {
-            detectTapGestures { p ->
-                val target = (clip.duration * p.x / size.width).toInt().coerceIn(0,clip.duration.toInt())
-                if (player != null && runCatching { player?.seekTo(target) }.isSuccess) position = target
+        Canvas(Modifier.weight(1f).height(48.dp).semantics {
+            if (canSeek) {
+                val ratio = (state.position.toDouble() / clip.duration).toFloat().coerceIn(0f, 1f)
+                contentDescription = "Позиция в голосовом сообщении"
+                stateDescription = "${mediaTime(state.position)} из ${mediaTime(clip.duration.toInt())}"
+                progressBarRangeInfo = ProgressBarRangeInfo(ratio, 0f..1f)
+                setProgress { value ->
+                    value.isFinite() && playback.seekTo((clip.duration * value.coerceIn(0f, 1f)).toInt())
+                }
+            }
+        }.pointerInput(playback, canSeek) {
+            if (canSeek) detectTapGestures { p ->
+                if (size.width > 0) {
+                    val fraction = (p.x / size.width).coerceIn(0f, 1f)
+                    playback.seekTo((clip.duration * fraction).toInt())
+                }
             }
         }) {
             val step = size.width / levels.size
             levels.forEachIndexed { i, height ->
                 val x = (i+.5f)*step
                 val h = height * size.height * .32f
-                drawLine(if (i*clip.duration < position*levels.size) Palette.ink else Palette.muted,
+                drawLine(if (i*clip.duration < state.position.toLong()*levels.size) Palette.ink else Palette.muted,
                     Offset(x,center.y-h), Offset(x,center.y+h),step*.55f,StrokeCap.Round)
             }
         }
-        BasicText(if (failed) "Ошибка" else mediaTime(if (position>0) position else clip.duration.toInt()),style = Type.metadata)
-        IconControl(Symbol.Send,"Отправить голосовое",enabled = canSend && !busy) { close(); send() }
+        BasicText(
+            if (failed) "Ошибка" else if (canSeek) "${mediaTime(state.position)} / ${mediaTime(clip.duration.toInt())}"
+            else mediaTime(clip.duration.toInt()),
+            style = Type.metadata
+        )
+        IconControl(Symbol.Send,"Отправить голосовое",enabled = canSend && !busy) { playback.close(); send() }
     }
+}
+
+
+private class DraftMediaPlayer(private val path: String) : VoicePreviewPlayback.Player {
+    private val player = MediaPlayer()
+
+    override fun prepare(ready: () -> Unit, complete: () -> Unit, error: () -> Unit, seekComplete: () -> Unit) {
+        player.setDataSource(path)
+        player.setOnPreparedListener { ready() }
+        player.setOnCompletionListener { complete() }
+        player.setOnErrorListener { _, _, _ -> error(); true }
+        player.setOnSeekCompleteListener { seekComplete() }
+        player.prepareAsync()
+    }
+
+    override fun play() = player.start()
+    override fun pause() = player.pause()
+    override fun seekTo(ms: Int) = player.seekTo(ms.toLong(), MediaPlayer.SEEK_CLOSEST)
+    override fun position(): Int = player.currentPosition
+    override fun release() = player.release()
 }
