@@ -312,13 +312,31 @@ internal fun ConversationScreen(
     var newestId by remember(state.chat.id) { mutableStateOf(timeline.firstOrNull()?.id) }
     LaunchedEffect(state.chat.id, timeline.firstOrNull()?.id, state.scrollToBottomVersion) {
         val newest = timeline.firstOrNull()?.id ?: return@LaunchedEffect
-        val explicit = lastVersion != state.scrollToBottomVersion
-        val follow = newestId != newest && !listState.isScrollInProgress && listState.firstVisibleItemIndex <= 1
+        val index = listState.firstVisibleItemIndex
+        val scrolling = listState.isScrollInProgress
+        val firstVisibleId = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key as? String
+        val action = timelineFollowAction(
+            previousNewestId = newestId,
+            newestId = newest,
+            explicitRequest = lastVersion != state.scrollToBottomVersion,
+            firstVisibleId = firstVisibleId,
+            firstVisibleIndex = index,
+            firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+            scrolling = scrolling,
+            nearEndOffsetPx = returnToLatestOffset
+        )
         newestId = newest
         lastVersion = state.scrollToBottomVersion
-        if (explicit || follow) {
-            if (listState.firstVisibleItemIndex > 8) listState.scrollToItem(0)
-            else if (listState.canScrollBackward) listState.animateScrollToItem(0)
+        when (action) {
+            TimelineFollowAction.Stay -> Unit
+            // Pin the next layout even if canScrollBackward still reflects the pre-arrival list.
+            TimelineFollowAction.FollowArrival -> listState.requestScrollToItem(0)
+            TimelineFollowAction.MoveToLatest -> when {
+                scrolling -> listState.requestScrollToItem(0)
+                index > 8 -> listState.scrollToItem(0)
+                listState.canScrollBackward -> listState.animateScrollToItem(0)
+                else -> listState.requestScrollToItem(0)
+            }
         }
     }
     val latestLoadOlder by rememberUpdatedState(onLoadOlder)
