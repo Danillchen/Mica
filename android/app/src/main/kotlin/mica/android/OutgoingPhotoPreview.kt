@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -200,22 +201,13 @@ internal object OutgoingPhotoThumbnails {
                 ).also { if (it !== decoded) decoded.recycle() }
             } else decoded
 
-            if (bounds.outMimeType != "image/jpeg") return thumbnail
-            val orientation = PhotoOrientation.fromExif(
-                try {
-                    resolver.openInputStream(uri)?.use { input ->
-                        ExifInterface(input).getAttributeInt(
-                            ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
-                        )
-                    } ?: ExifInterface.ORIENTATION_NORMAL
-                } catch (_: java.io.IOException) {
-                    ExifInterface.ORIENTATION_NORMAL
-                } catch (_: IllegalArgumentException) {
-                    ExifInterface.ORIENTATION_NORMAL
-                } catch (_: SecurityException) {
-                    ExifInterface.ORIENTATION_NORMAL
+            val orientation = PhotoOrientation.forPreview(bounds.outMimeType, Build.VERSION.SDK_INT) {
+                resolver.openInputStream(uri)?.use { input ->
+                    ExifInterface(input).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                    )
                 }
-            )
+            }
             if (orientation == PhotoOrientation()) return thumbnail
             val matrix = Matrix().apply {
                 setRotate(orientation.rotation.toFloat())
