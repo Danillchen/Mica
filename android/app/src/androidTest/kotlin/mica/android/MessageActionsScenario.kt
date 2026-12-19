@@ -350,23 +350,38 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         click("Меню переписки")
         click("Создать опрос")
         waitFor("Отправить опрос")
-        for ((index, value) in listOf("Встреча?", "Пн", "Вт").withIndex()) {
-            val input = nodes().filter { it.isEditable }[index]
-            check(input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
-                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
-            }))
-            SystemClock.sleep(180)
+        val beforePoll = wire.requests.count { it.opcode == 64 }
+        enterPollField("Вопрос", "Встреча?")
+        enterPollField("Вариант 1", "Пн")
+        enterPollField("Вариант 2", " ПН ")
+        waitFor("Варианты ответа должны различаться.")
+        waitUntil("poll publish disabled for duplicate options") {
+            node("Отправить опрос") != null && clickableNode("Отправить опрос")?.isEnabled != true
         }
-        click("Отправить опрос")
+        check(wire.requests.count { it.opcode == 64 } == beforePoll)
+        enterPollField("Вариант 2", "Вт")
+        click("Закрыть опрос")
+        waitFor("Удалить черновик?")
+        click("Продолжить редактирование")
+        waitUntil("poll draft survives cancelling dismissal") {
+            pollField("Вопрос")?.text?.toString() == "Встреча?" &&
+                pollField("Вариант 1")?.text?.toString() == "Пн" &&
+                pollField("Вариант 2")?.text?.toString() == "Вт"
+        }
+        waitUntil("poll publish enabled") { clickableNode("Отправить опрос")?.isEnabled == true }
+        val publish = checkNotNull(clickableNode("Отправить опрос"))
+        check(publish.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        // Target the same control again, never the chat behind a dismissed sheet.
+        publish.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         waitAbsent("Отправить опрос")
         waitFor("Опрос · Голосов: 0")
-        SystemClock.sleep(650)
+        check(wire.requests.count { it.opcode == 64 } == beforePoll + 1)
         click("Пн")
         click("Проголосовать")
         waitUntil("poll vote") { wire.requests.any { it.opcode == 304 } }
         waitFor("Опрос · Голосов: 1")
         capture("poll")
-        report("create poll and vote")
+        report("validate poll, keep draft on cancelled dismissal, submit once on double tap, and vote")
     }
 
     private fun report(message: String) {
@@ -384,6 +399,25 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     }
     private fun node(label: String) = nodes().firstOrNull {
         it.text?.toString().equals(label, true) || it.contentDescription?.toString().equals(label, true)
+    }
+    private fun pollField(label: String) = nodes().firstOrNull {
+        it.isEditable && it.contentDescription?.toString() == label
+    }
+
+    private fun enterPollField(label: String, value: String) {
+        waitUntil("editable poll field $label") { pollField(label) != null }
+        check(checkNotNull(pollField(label)).performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value)
+            }
+        )) { "Could not set poll field: $label" }
+        waitUntil("updated poll field $label") { pollField(label)?.text?.toString() == value }
+    }
+
+    private fun clickableNode(label: String): AccessibilityNodeInfo? {
+        var target = node(label)
+        while (target != null && !target.isClickable) target = target.parent
+        return target
     }
     private fun waitFor(label: String): AccessibilityNodeInfo {
         var match: AccessibilityNodeInfo? = null
@@ -407,8 +441,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     }
     private fun click(label: String) {
         waitUntil("click $label") {
-            var target = node(label)
-            while (target != null && !target.isClickable) target = target.parent
+            val target = clickableNode(label)
             target != null && target.isEnabled && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         }
     }
