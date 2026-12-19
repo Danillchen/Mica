@@ -14,6 +14,7 @@ import android.view.FrameMetrics
 import android.view.Window
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -56,6 +57,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     verifyTools()
                     completed = true
                 } else {
+                    verifyExplicitOlderHistory(activity)
                     click("Копировать код")
                     test.runOnMainSync {
                         val contents = context.getSystemService(ClipboardManager::class.java)?.primaryClip
@@ -421,6 +423,31 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitFor("Опрос · Голосов: 1")
         capture("poll")
         report("validate poll, keep draft on cancelled dismissal, submit once on double tap, and vote")
+    }
+
+    private fun verifyExplicitOlderHistory(activity: Activity) {
+        val viewModel = java.util.concurrent.atomic.AtomicReference<ChatsViewModel>()
+        test.runOnMainSync {
+            viewModel.set(ViewModelProvider(activity as MainActivity)[ChatsViewModel::class.java])
+        }
+        fun conversation() = viewModel.get().conversation.value
+        waitUntil("initial history ready for explicit load") {
+            conversation()?.let { it.status == ConversationStatus.Ready && !it.refreshing && it.hasMore } == true
+        }
+        val before = checkNotNull(conversation())
+        val loadOlder = "Загрузить более ранние сообщения"
+        // This short fixture needs no touch swipe. The existing offline response repeats the loaded rows.
+        click(loadOlder)
+        waitUntil("explicit older-history load reaches the end") {
+            conversation()?.let {
+                it.chat.id == before.chat.id && it.status == ConversationStatus.Ready &&
+                    !it.loadingOlder && !it.hasMore
+            } == true
+        }
+        check(checkNotNull(conversation()).messages.map { it.id } == before.messages.map { it.id })
+        waitAbsent(loadOlder)
+        waitFor("MICA_TEST_D original")
+        report("explicit older-history control loads without a directional swipe")
     }
 
     private fun report(message: String) {
