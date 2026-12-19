@@ -18,7 +18,11 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import mica.network.*
 
 @Composable
@@ -47,6 +51,8 @@ private val emojiGroups = listOf(
     "🐶 🐱 🐭 🐹 🐰 🦊 🐻 🐼 🐨 🐯 🦁 🐮 🐷 🐸 🐵 🐧 🦄 🐝 🦋 🌸 🌹 🌻 🌲 🍀 🍁 🌎 🌙 ⭐ ☀️ 🌈 ⚡ 🔥 ❄️ 🌊 🍎 🍓 🍒 🍉 🍕 🍔 🍟 🍩 🎂 ☕ 🍻 🎉 🎁 🎈 🏆 ⚽ 🎮 🎵 📷 💻 📌 ✅ ❌ ❓ ⚠️ 🚀"
 ).flatMap { it.split(" ") }
 
+private enum class PickerLoad { Idle, Loading, Ready, Failed }
+
 @Composable
 internal fun StickerPicker(
     catalog: MessageCatalog,
@@ -67,12 +73,21 @@ internal fun StickerPicker(
     var selected by remember { mutableStateOf<StickerPack?>(null) }
     var packs by remember { mutableStateOf(emptyList<StickerPack>()) }
     var index by remember { mutableStateOf<StickerIndex?>(null) }
-    var stickers by remember { mutableStateOf(recent) }
-    var loading by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-    var page by remember { mutableIntStateOf(0) }
-    var chunk by remember { mutableIntStateOf(0) }
+    var packStickers by remember { mutableStateOf(emptyList<Sticker>()) }
+    var serverRecent by remember { mutableStateOf(emptyList<Sticker>()) }
+    var catalogLoad by remember { mutableStateOf(PickerLoad.Idle) }
+    var packLoad by remember { mutableStateOf(PickerLoad.Idle) }
+    var recentLoad by remember { mutableStateOf(PickerLoad.Idle) }
+    var incompleteCatalog by remember { mutableStateOf(false) }
+    var missingDirectPack by remember { mutableStateOf(false) }
+    var incompletePack by remember { mutableStateOf(false) }
+    var incompleteRecent by remember { mutableStateOf(false) }
+    var stickerJob by remember { mutableStateOf<Job?>(null) }
+    var packOpening by remember { mutableIntStateOf(0) }
+    val stickerLane = remember { Mutex() }
+    val packPages = remember { StickerPageCursor(40) }
+    val stickerPages = remember { StickerPageCursor(100) }
+    val markers = remember { StickerPackMarkers() }
     var preview by remember { mutableStateOf<Sticker?>(null) }
     var query by remember { mutableStateOf("") }
     val tagQuery = remember(query) { StickerTagQuery(query) }
@@ -96,64 +111,145 @@ internal fun StickerPicker(
         if (emoji && emojiFeedback != null) emojiScroll.scrollTo(0)
     }
 
-    LaunchedEffect(emoji, page, retry) {
-        if (emoji) return@LaunchedEffect
+    fun selectPack(pack: StickerPack?) {
+        if (selected?.id == pack?.id) return
+        stickerJob?.cancel()
+        stickerPages.reset()
+        packOpening++
+        selected = pack
+        packStickers = emptyList()
+        incompletePack = false
+        packLoad = PickerLoad.Idle
+    }
+
+    val latestRecent by rememberUpdatedState(recent)
+    fun loadRecent() {
+        val data = index ?: return
+        if (recentLoad == PickerLoad.Loading || recentLoad == PickerLoad.Ready) return
         val requestRevision = navigation.revision
-        loading = true
-        failed = false
-        try {
-            var data = index ?: try { catalog.index() } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (initialPack == null) throw e
-                StickerIndex(listOf(initialPack), emptyList(), null)
+        val ids = data.recent.take(80)
+        recentLoad = PickerLoad.Loading
+        scope.launch {
+            try {
+                val result = catalog.stickers(ids)
+                ensureActive()
+                serverRecent = result
+                val received = (latestRecent + result).mapTo(mutableSetOf()) { it.id }
+                incompleteRecent = ids.any { it !in received }
+                recentLoad = PickerLoad.Ready
+                if (selected == null) {
+                    val choice = navigation.recentLoaded(requestRevision, packs.map { it.id }, received.isNotEmpty())
+                    if (choice?.packId != null) selectPack(packs.find { it.id == choice.packId })
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                recentLoad = PickerLoad.Failed
             }
-            if (initialPack != null) data = data.copy(sets = (listOf(initialPack) + data.sets).distinct())
-            if (data.sets.size <= page * 40 && data.marker != null) {
-                val more = catalog.page(requireNotNull(data.marker))
-                data = data.copy(sets = (data.sets + more.sets).distinct(), marker = more.marker?.takeUnless { it == data.marker })
-            }
-            index = data
-            val loaded = catalog.packs(data.sets.drop(page * 40).take(40))
-            packs = (packs + loaded).distinctBy { it.id }
-            if (page == 0 && selected == null && requestRevision == navigation.revision) {
-                val available = packs
-                val packIds = available.map { it.id }
-                val directPack = navigation.directPackLoaded(requestRevision, packIds)
-                if (directPack != null) {
-                    // This entry has already resolved. Loading the unrelated recent grid cannot help it.
-                    stickers = emptyList()
-                    selected = available.first { it.id == directPack }
-                } else {
-                    val serverRecent = catalog.stickers(data.recent.take(80))
-                    val combined = (recent + serverRecent).distinctBy { it.id }
-                    val choice = navigation.recentLoaded(requestRevision, packIds, combined.isNotEmpty())
-                    if (choice != null) {
-                        selected = available.find { it.id == choice.packId }
-                        stickers = if (selected == null) combined else emptyList()
+        }
+    }
+
+    fun loadCatalog() {
+        if (catalogLoad == PickerLoad.Loading) return
+        val requestRevision = navigation.revision
+        catalogLoad = PickerLoad.Loading
+        scope.launch {
+            var attempt: StickerPageCursor.Attempt? = null
+            try {
+                var data = index ?: run {
+                    val loaded = try { catalog.index() } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        if (initialPack == null) throw error
+                        StickerIndex(listOf(initialPack), emptyList(), null)
+                    }
+                    ensureActive()
+                    if (initialPack == null) loaded else loaded.copy(sets = (listOf(initialPack) + loaded.sets).distinct())
+                }
+                index = data
+                val marker = data.marker
+                if (!packPages.hasMore(data.sets) && marker != null) {
+                    val more = catalog.page(marker)
+                    ensureActive()
+                    val current = index ?: data // A favorite may have changed while fetching the marker.
+                    data = current.copy(
+                        sets = (current.sets + more.sets).distinct(),
+                        marker = markers.afterPage(marker, more.marker)
+                    )
+                    index = data
+                }
+
+                val next = packPages.begin(data.sets)
+                attempt = next
+                if (next != null) {
+                    val loaded = catalog.packs(next.ids)
+                    ensureActive()
+                    if (packPages.complete(next)) {
+                        packs = (packs + loaded).distinctBy { it.id }
+                        val received = loaded.mapTo(mutableSetOf()) { it.id }
+                        incompleteCatalog = incompleteCatalog || next.ids.any { it !in received }
+                        if (selected == null && requestRevision == navigation.revision &&
+                            initialPack != null && initialPack in next.ids && initialPack !in received
+                        ) {
+                            // A successful but incomplete response is not a request failure; don't retry forever.
+                            missingDirectPack = true
+                        }
                     }
                 }
+                catalogLoad = PickerLoad.Ready
+                if (selected == null && !missingDirectPack) {
+                    val direct = navigation.directPackLoaded(requestRevision, packs.map { it.id })
+                    if (direct != null) {
+                        // A direct pack entry does not depend on unrelated recent metadata.
+                        selectPack(packs.first { it.id == direct })
+                    } else if (recentLoad == PickerLoad.Idle) {
+                        loadRecent()
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                attempt?.let(packPages::fail)
+                catalogLoad = PickerLoad.Failed
             }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failed = true }
-        finally { loading = false }
+        }
     }
-    var packLoading by remember { mutableStateOf(false) }
-    LaunchedEffect(selected, chunk, retry, emoji) {
-        val pack = selected ?: return@LaunchedEffect
-        if (emoji) return@LaunchedEffect
-        val requestRevision = navigation.revision
-        packLoading = true
-        failed = false
-        if (chunk == 0) stickers = emptyList()
-        try {
-            val result = catalog.stickers(pack.ids.drop(chunk * 100).take(100))
-            if (requestRevision == navigation.revision && selected?.id == pack.id) {
-                stickers = (stickers + result).distinctBy { it.id }
+
+    fun loadPackStickers() {
+        val pack = selected ?: return
+        if (packLoad == PickerLoad.Loading) return
+        val attempt = stickerPages.begin(pack.ids)
+        if (attempt == null) {
+            if (!stickerPages.hasMore(pack.ids)) packLoad = PickerLoad.Ready
+            return
+        }
+        packLoad = PickerLoad.Loading
+        stickerJob = scope.launch {
+            try {
+                val loaded = stickerLane.withLock {
+                    ensureActive()
+                    catalog.stickers(attempt.ids)
+                }
+                ensureActive()
+                if (stickerPages.complete(attempt)) {
+                    packStickers = (packStickers + loaded).distinctBy { it.id }
+                    val received = loaded.mapTo(mutableSetOf()) { it.id }
+                    incompletePack = incompletePack || attempt.ids.any { it !in received }
+                    packLoad = PickerLoad.Ready
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                if (stickerPages.fail(attempt)) packLoad = PickerLoad.Failed
             }
-        } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { failed = true }
-        finally { packLoading = false }
+        }
+    }
+
+    LaunchedEffect(emoji, packOpening) {
+        if (!emoji) {
+            if (catalogLoad == PickerLoad.Idle) loadCatalog()
+            if (selected != null && packLoad == PickerLoad.Idle) loadPackStickers()
+        }
     }
     androidx.activity.compose.BackHandler {
         when (stickerPickerBack(preview != null, emoji, query.isNotEmpty())) {
@@ -200,31 +296,31 @@ internal fun StickerPicker(
                     }
                 }
             } else {
+                val hasMorePacks = index?.let { packPages.hasMore(it.sets) || it.marker != null } == true
                 LazyRow(state = packStrip, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     item {
                         FeatureButton("Недавние", selected == null) {
                             navigation.explicitChoice()
-                            selected = null
-                            page = 0
-                            chunk = 0
+                            missingDirectPack = false
+                            selectPack(null)
                             query = ""
-                            stickers = recent
-                            retry++
+                            if (recentLoad == PickerLoad.Idle) loadRecent()
                         }
                     }
                     items(packs, key = { it.id }) { pack ->
                         FeatureButton(pack.name, selected?.id == pack.id) {
                             if (selected?.id != pack.id) {
                                 navigation.explicitChoice()
-                                selected = pack
-                                stickers = emptyList()
-                                chunk = 0
+                                missingDirectPack = false
+                                selectPack(pack)
                                 query = ""
                             }
                         }
                     }
-                    if ((index?.sets?.size ?: 0) > (page + 1) * 40 || index?.marker != null)
-                        item { FeatureButton("Ещё наборы") { if (!loading) page++ } }
+                    if (hasMorePacks)
+                        item {
+                            MessageActionText("Ещё наборы", ::loadCatalog, enabled = catalogLoad == PickerLoad.Ready)
+                        }
                 }
                 selected?.let { pack ->
                     val saved = index?.favorites.orEmpty()
@@ -245,16 +341,34 @@ internal fun StickerPicker(
                     if (favoriteError) BasicText("Не удалось изменить избранное", style = uiStyle(color = Palette.muted))
                 }
                 SearchField(query, "Поиск по тегам стикеров") { query = limitStickerQuery(it) }
-                if (failed) MessageActionText("Ошибка загрузки · Повторить", { retry++ })
-                if (loading || packLoading) MicaLoadingIndicator(diameter = 24.dp)
+                if (catalogLoad == PickerLoad.Failed) {
+                    MessageActionText("Не удалось загрузить наборы · Повторить", ::loadCatalog)
+                } else if (missingDirectPack) {
+                    BasicText("Запрошенный набор недоступен", style = uiStyle(color = Palette.muted))
+                } else if (catalogLoad == PickerLoad.Ready && incompleteCatalog && !hasMorePacks) {
+                    BasicText("Некоторые наборы недоступны", style = uiStyle(color = Palette.muted))
+                }
+                val pack = selected
+                val gridLoad = if (pack == null) recentLoad else packLoad
+                if (gridLoad == PickerLoad.Failed) {
+                    if (pack == null) MessageActionText("Не удалось загрузить недавние · Повторить", ::loadRecent)
+                    else MessageActionText("Не удалось загрузить стикеры · Повторить", ::loadPackStickers)
+                }
+                if (catalogLoad == PickerLoad.Loading || gridLoad == PickerLoad.Loading)
+                    MicaLoadingIndicator(diameter = 24.dp)
+                val stickers = if (pack == null) remember(recent, serverRecent) {
+                    (recent + serverRecent).distinctBy { it.id }
+                } else packStickers
                 val visible = remember(stickers, tagQuery) {
                     if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
                 }
-                val hasMoreStickers = (selected?.ids?.size ?: 0) > (chunk + 1) * 100
-                if (!failed && !loading && !packLoading && visible.isEmpty()) {
+                val hasMoreStickers = pack != null && stickerPages.hasMore(pack.ids)
+                if (gridLoad == PickerLoad.Ready && visible.isEmpty()) {
+                    val incomplete = if (pack == null) incompleteRecent else incompletePack
                     val emptyMessage = when {
+                        !tagQuery.isActive && incomplete -> "Не все стикеры доступны"
                         !tagQuery.isActive -> "Пока нет стикеров"
-                        hasMoreStickers -> "В загруженных стикерах совпадений нет"
+                        hasMoreStickers || incomplete -> "В загруженных стикерах совпадений нет"
                         else -> "Стикеры не найдены"
                     }
                     BasicText(emptyMessage, style = uiStyle(color = Palette.muted))
@@ -266,7 +380,7 @@ internal fun StickerPicker(
                     }
                 }
                 if (hasMoreStickers)
-                    MessageActionText("Ещё стикеры", { chunk++ }, enabled = !packLoading)
+                    MessageActionText("Ещё стикеры", ::loadPackStickers, enabled = packLoad == PickerLoad.Ready)
             }
         }
     }
