@@ -59,10 +59,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 private class DirectStickerPicker(val packId: Long, val fieldAtMenuOpen: TextFieldValue?)
+private val deliveryDialogProcessId = java.util.UUID.randomUUID().toString()
 
 @Composable
 internal fun ConversationScreen(
     state: ConversationState,
+    deliveryAccountId: String?,
+    deliveryConversationInstance: Long,
     connection: Connection,
     fileTransfers: Map<ChatsViewModel.FileTransferKey, ChatsViewModel.FileTransfer>,
     onBack: () -> Unit,
@@ -1056,6 +1059,9 @@ internal fun ConversationScreen(
                     },
                     onOptions = onOptions,
                     draftKey = draftKey, input = input,
+                    deliveryScope = DeliveryDialogScope(deliveryDialogProcessId, deliveryAccountId, state.chat.id,
+                        deliveryConversationInstance, state.reply?.id),
+                    deliveryActive = screenActive && state.editing == null,
                     marks = state.marks,
                     onMarks = onMarks,
                     catalog = catalog,
@@ -1425,6 +1431,8 @@ private fun MessageComposer(
     onOptions: (mica.network.Delivery) -> Unit,
     draftKey: Pair<String, String?>,
     input: MutableState<TextFieldValue>,
+    deliveryScope: DeliveryDialogScope,
+    deliveryActive: Boolean,
     marks: List<TextMark>,
     onMarks: (List<TextMark>) -> Unit,
     catalog: MessageCatalog,
@@ -1443,7 +1451,7 @@ private fun MessageComposer(
     val value = if (field.text == text) field else TextFieldValue(text, TextRange(text.length))
     SideEffect { if (field.text != text) field = value }
     var picker by remember(draftKey) { mutableStateOf(false) }
-    var deliveryOpen by remember(draftKey) { mutableStateOf(false) }
+    val deliveryDraft = rememberDeliveryDialogDraft(deliveryScope, deliveryActive)
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val canRecord = android.os.Build.VERSION.SDK_INT >= 29 && microphone &&
@@ -1458,8 +1466,8 @@ private fun MessageComposer(
         VoiceRecording(capture, onVoiceReady)
         return
     }
-    if (deliveryOpen) {
-        DeliveryDialog(onOptions) { deliveryOpen = false }
+    if (deliveryActive && deliveryDraft.value.isOpen) {
+        DeliveryDialog(deliveryDraft, onOptions)
         return
     }
     if (!sending && members.isNotEmpty() && value.selection.collapsed) {
@@ -1567,13 +1575,18 @@ private fun MessageComposer(
                 .clip(Metrics.pill)
                 .background(if (canSend) Palette.hover else Color.Transparent)
                 .semantics {
-                    contentDescription = "Отправить сообщение"
+                    contentDescription = if (draftKey.second != null) "Сохранить изменения" else "Отправить сообщение"
                 }
                 .combinedClickable(
                     enabled = canSend,
                     role = Role.Button,
-                    onLongClickLabel = "Параметры отправки",
-                    onLongClick = if (draftKey.second == null) {{ picker = false; focus.clearFocus(); keyboard?.hide(); deliveryOpen = true }} else null,
+                    onLongClickLabel = if (deliveryActive) "Параметры отправки" else null,
+                    onLongClick = if (deliveryActive) {{
+                        picker = false
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        deliveryDraft.value = DeliveryDialogDraft.open()
+                    }} else null,
                     onClick = onSend
                 ),
             contentAlignment = Alignment.Center

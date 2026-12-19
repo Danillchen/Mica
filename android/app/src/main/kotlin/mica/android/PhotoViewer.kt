@@ -51,6 +51,7 @@ internal fun PhotoViewer(
     val zoomedPages = remember {
         mutableStateMapOf<Int, Boolean>()
     }
+    val gestureAlbum = remember(photos) { photos.map { it.id } }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -66,6 +67,11 @@ internal fun PhotoViewer(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Palette.canvas)
+                .mediaSwipeToDismiss(
+                    enabled = zoomedPages[pagerState.currentPage] != true && !pagerState.isScrollInProgress,
+                    gestureKey = gestureAlbum to pagerState.currentPage,
+                    onDismiss = onDismiss
+                )
         ) {
 
             HorizontalPager(

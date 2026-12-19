@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -124,15 +126,28 @@ internal fun MessageLookup(
 }
 
 @Composable
-internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
+internal fun rememberDeliveryDialogDraft(scope: DeliveryDialogScope, active: Boolean): MutableState<DeliveryDialogDraft> =
+    key(scope, active) {
+        if (!active || !scope.canRestore) remember { mutableStateOf(DeliveryDialogDraft.Closed) }
+        else {
+            val saver = remember(scope) {
+                listSaver<DeliveryDialogDraft, String>(
+                    save = { it.save(scope) }, restore = { DeliveryDialogDraft.restore(scope, it) }
+                )
+            }
+            rememberSaveable(stateSaver = saver) { mutableStateOf(DeliveryDialogDraft.Closed) }
+        }
+    }
+
+@Composable
+internal fun DeliveryDialog(draftState: MutableState<DeliveryDialogDraft>, send: (Delivery) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     val appContext = context.applicationContext
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var whenAt by remember { mutableStateOf<Long?>(null) }
-    var silent by remember { mutableStateOf(false) }
+    var draft by draftState
     var clock by remember { mutableStateOf(deliveryWallClock()) }
     var clockSignal by remember { mutableIntStateOf(0) }
-    val selectedTime = whenAt
+    val selectedTime = draft.scheduledAt
 
     if (selectedTime != null) DisposableEffect(appContext) {
         val receiver = object : BroadcastReceiver() {
@@ -158,8 +173,8 @@ internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
     }
 
     val schedule = deliveryScheduleStatus(selectedTime, clock.now)
-    ActionPanel("Отправка", close) {
-        FeatureButton(if (silent) "✓ Без звука" else "Без звука", silent) { silent = !silent }
+    ActionPanel("Отправка", { draft = DeliveryDialogDraft.Closed }) {
+        FeatureButton(if (draft.silent) "✓ Без звука" else "Без звука", draft.silent) { draft = draft.toggleSilent() }
         MessageActionText("Выбрать дату и время", {
             val c = java.util.Calendar.getInstance().apply { add(java.util.Calendar.MINUTE, 10) }
             android.app.DatePickerDialog(context, R.style.MimpDialog, { _, y, m, d ->
@@ -167,7 +182,7 @@ internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
                     c.set(y, m, d, h, min, 0)
                     c.set(java.util.Calendar.MILLISECOND, 0)
                     clock = deliveryWallClock()
-                    whenAt = c.timeInMillis
+                    draft = draft.withTime(c.timeInMillis)
                 }, c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), true).show()
             }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH))
                 .apply { datePicker.minDate = System.currentTimeMillis() }.show()
@@ -186,9 +201,12 @@ internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
         MessageActionText(if (selectedTime == null) "Отправить сейчас" else "Запланировать", {
             val reading = deliveryWallClock()
             clock = reading
-            submitDeliveryIfCurrent(whenAt, silent, reading.now) { notify, time ->
-                close()
-                send(Delivery(notify, time))
+            val current = draft
+            if (current.isOpen && current.scheduledAt == selectedTime) {
+                submitDeliveryIfCurrent(current.scheduledAt, current.silent, reading.now) { notify, time ->
+                    draft = DeliveryDialogDraft.Closed
+                    send(Delivery(notify, time))
+                }
             }
         }, enabled = schedule != DeliveryScheduleStatus.Expired)
     }

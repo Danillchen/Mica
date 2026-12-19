@@ -529,8 +529,12 @@ class MainActivity : ComponentActivity() {
 
                         if (active != null) {
                             val pollTarget = model.pollDraftTarget(active.chat.id)
+                            val deliveryAccountId = screen.localAccountId
+                            val deliveryInstance = model.deliveryConversationInstance
                             ConversationScreen(
                                 state = active,
+                                deliveryAccountId = deliveryAccountId,
+                                deliveryConversationInstance = deliveryInstance,
                                 connection = screen.connection,
                                 fileTransfers =
                                     model.fileTransferStates
@@ -628,7 +632,12 @@ class MainActivity : ComponentActivity() {
                                 onSendSticker = model::sendSticker,
                                 onMarks = model::updateMarks,
                                 onPin = model::pinMessage,
-                                onOptions = model::sendWithOptions,
+                                onOptions = { options ->
+                                    if (model.deliveryConversationInstance == deliveryInstance &&
+                                        model.conversation.value?.chat?.id == active.chat.id &&
+                                        model.state.value.localAccountId == deliveryAccountId
+                                    ) model.sendWithOptions(options)
+                                },
                                 pollSubmission = pollSubmissions[active.chat.id] ?: PollSubmission.Editing,
                                 pollDraftAvailable = pollTarget != null,
                                 pollDraft = pollTarget?.let(pollDrafts::draftFor) ?: PollDraft(),

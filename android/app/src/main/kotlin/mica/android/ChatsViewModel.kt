@@ -1672,6 +1672,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         MutableStateFlow<ConversationState?>(null)
 
     val conversation = conversationFlow.asStateFlow()
+    internal val deliveryConversationInstance: Long get() = conversationGeneration
     private val pollSubmissionsFlow = MutableStateFlow<Map<String, PollSubmission>>(emptyMap())
     val pollSubmissions = pollSubmissionsFlow.asStateFlow()
     private val pollDraftsFlow = MutableStateFlow(ConversationPollDraftStore())

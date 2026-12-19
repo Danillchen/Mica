@@ -15,12 +15,19 @@ import android.view.FrameMetrics
 import android.view.Window
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import mica.network.*
 import mica.protocol.*
@@ -149,6 +156,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     longPress("MICA_TEST_D original")
                     click("Изменить")
                     waitFor("Редактирование")
+                    waitFor("Сохранить изменения")
                     capture("edit")
                     enter("discard this edit")
                     click("Отменить редактирование")
@@ -159,7 +167,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                         nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D original" }
                     }
                     enter("MICA_TEST_D edited")
-                    click("Отправить сообщение")
+                    click("Сохранить изменения")
                     waitFor("MICA_TEST_D edited")
                     waitUntil("edit mark") { nodes().any { it.text?.toString()?.startsWith("изменено") == true } }
                     waitForDraftCursor("draft and cursor restored after completed edit")
@@ -196,6 +204,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     report("delete confirmation and rejection of stale original event")
                     verifyRemovedSelectionDoesNotConsumeBack(opened)
                     verifyFailedPhotoTapSelectsMessage()
+                    verifyPhotoViewerDrag(opened as MainActivity)
                     completed = true
                 }
             }
@@ -394,15 +403,20 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         }))
         click("Код")
         capture("format")
+        val beforeDelivery = wire.requests.count { it.opcode == 64 }
         longPress("Отправить сообщение")
         click("Без звука")
+        waitFor("✓ Без звука")
+        recreateActivity(activity)
+        waitFor("✓ Без звука")
+        check(wire.requests.count { it.opcode == 64 } == beforeDelivery) { "Restoring delivery options sent a message" }
         click("Отправить сейчас")
         waitUntil("silent formatted message") {
             wire.requests.any { it.opcode == 64 && it.body.fields()["notify"] == Value.Bool(false) &&
                 MessageFeatures.parse(it.body.fields()["message"].fields()).marks == listOf(TextMark("MONOSPACED", 6, 4)) }
         }
         waitFor("hello code")
-        report("formatted selection and silent delivery")
+        report("formatted selection, silent delivery options restored without sending, and explicit send")
         click("Меню переписки")
         click("Создать опрос")
         waitFor("Отправить опрос")
@@ -621,6 +635,45 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             nodes().any { it.hasLabel(retry) }
         }
         report("physical tap on failed photo selects the message instead of retrying")
+    }
+
+    private fun verifyPhotoViewerDrag(activity: MainActivity) {
+        // Mount the real fullscreen Dialog/Pager without remote media or a production test hook.
+        val photos = (1..2).map { ChatAttachment.Photo(it.toBigInteger(), null, null, 320, 240) }
+        val visible = mutableStateOf(true)
+        val dismissals = AtomicInteger()
+        val closed = "MICA_TEST_D photo viewer closed"
+        test.runOnMainSync {
+            activity.setContent {
+                MimpTheme {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        if (visible.value) PhotoViewer(photos) {
+                            dismissals.incrementAndGet()
+                            visible.value = false
+                        } else BasicText(closed)
+                    }
+                }
+            }
+        }
+        waitFor("1 из 2")
+        waitFor("Не удалось загрузить фото")
+        val window = bounds(checkNotNull(ui.rootInActiveWindow))
+        check(!window.isEmpty)
+        fun swipe(fromX: Float, fromY: Float, toX: Float, toY: Float) {
+            fun x(fraction: Float) = window.left + (window.width() * fraction).toInt()
+            fun y(fraction: Float) = window.top + (window.height() * fraction).toInt()
+            shell("input swipe ${x(fromX)} ${y(fromY)} ${x(toX)} ${y(toY)} 380")
+        }
+        // Gesture starts inside the content, away from bars, system edges, and Retry.
+        swipe(.5f, .73f, .5f, .27f)
+        waitFor("Закрыть фото")
+        swipe(.78f, .30f, .22f, .30f)
+        waitFor("2 из 2")
+        check(dismissals.get() == 0) { "An upward or horizontal gesture dismissed the viewer" }
+        swipe(.5f, .26f, .5f, .73f)
+        waitFor(closed)
+        check(dismissals.get() == 1) { "Downward drag did not dismiss exactly once" }
+        report("fullscreen photo placeholder keeps horizontal paging and dismisses only on a downward drag")
     }
 
     private fun report(message: String) {

@@ -202,10 +202,20 @@ internal fun VideoOverlay(player: ConversationPlayer) {
                 IconControl(Symbol.Back, "Закрыть видео", onClick = player::stop)
                 BasicText("Видео", style = Type.title)
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                if (player.error != null) {
+            val error = player.error
+            val dismissSwipe = Modifier.mediaSwipeToDismiss(
+                gestureKey = player.key to video.id,
+                onDismiss = player::stop
+            )
+            // Only the central viewer owns the gesture; the header and seek/play row stay separate.
+            Box(Modifier.weight(1f).fillMaxWidth().then(if (error == null) dismissSwipe else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                if (error != null) {
+                    // This sibling covers the blank area without intercepting the retry button.
+                    Box(Modifier.matchParentSize().then(dismissSwipe))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BasicText(player.error.orEmpty(), style = Type.secondary)
+                        BasicText(error, style = Type.secondary)
                         MessageActionText("Повторить", player::toggle)
                     }
                 } else if (player.loading) {
