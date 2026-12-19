@@ -1,10 +1,12 @@
 package mica.android
 
 import android.app.Activity
+import android.app.Application
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.InputDevice
@@ -12,6 +14,9 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import mica.network.*
 import mica.protocol.*
 
@@ -43,7 +48,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
         test.finish(Activity.RESULT_OK, output)
     }
     fun run() {
-        var activity: Activity? = null
+        val activity = AtomicReference<Activity?>()
         val output = Bundle()
         var passed = false
         var failure = ""
@@ -53,8 +58,8 @@ internal class GalleryScenario(private val test: Instrumentation) {
                 override fun save(token: ByteArray) = Unit
                 override fun clear() = Unit
             } }) { Network(GalleryWire(), ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
-            activity = test.startActivitySync(Intent(context, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            activity.set(test.startActivitySync(Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))
             // The first row's physical offset varies with density and display size.
             waitFor("Поиск по чатам")
             click("Тест галереи Mimp")
@@ -73,7 +78,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
             waitFor("Фотография")
             report("paperclip, in-app MediaStore and permission")
             capture("gallery")
-            val tiles = nodes().filter { it.contentDescription?.toString() == "Фотография" }
+            val tiles = galleryTiles()
             check(tiles.size >= 3) { "Less than three visible thumbnails" }
             val tilePositions = tiles.take(3).map(::bounds)
             tilePositions.forEach { tap(it.centerX(), it.centerY()) }
@@ -82,14 +87,32 @@ internal class GalleryScenario(private val test: Instrumentation) {
             tap(tilePositions[1].centerX(), tilePositions[1].centerY())
             waitFor("Добавить · 2")
             check(numbers().containsAll(listOf(1, 2)) && 3 !in numbers())
+            val selectedBeforeRecreation = selectedTilePositions(waitForSelectedGalleryTiles(2))
             report("single and multiple selection, numbering and deselection")
             capture("selection")
 
             click("Файлы")
             waitFor("Выбрать файл")
             capture("files")
+            check(GalleryPermissions.current(context) == GalleryAccess.Full) {
+                "The gallery recreation fixture requires full access to the emulator's test photos"
+            }
+            recreateGalleryActivity(activity)
+            // Do not open the sheet again here: doing so could hide a failure to restore it.
+            waitFor("Выбрать файл")
             click("Галерея")
             waitFor("Добавить · 2")
+            val restoredTiles = waitForSelectedGalleryTiles(2)
+            check(selectedTilePositions(restoredTiles) == selectedBeforeRecreation) {
+                "Recreated gallery selected different photos"
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val order = selectedBeforeRecreation.map { restoredTiles[it].stateDescription?.toString() }
+                check(order == listOf("Выбрана под номером 1", "Выбрана под номером 2")) {
+                    "Recreated gallery changed photo selection order: $order"
+                }
+            }
+            report("activity recreation preserves the open attachment sheet, its tab and photo selection order")
             val handle = bounds(waitFor("Развернуть панель"))
             swipe(handle.centerX(), handle.centerY(), handle.centerY() - 340)
             waitFor("Свернуть панель")
@@ -172,10 +195,39 @@ internal class GalleryScenario(private val test: Instrumentation) {
             runCatching { capture("failure") }
         } finally {
             output.putString("stream", "\nGallery checks: ${results.joinToString("; ")}\n$failure\n")
-            activity?.let { test.runOnMainSync { it.finish() } }
+            activity.get()?.let { test.runOnMainSync { it.finish() } }
             ChatsViewModel.testRepository = null
         }
         test.finish(if (passed) Activity.RESULT_OK else Activity.RESULT_CANCELED, output)
+    }
+
+    private fun recreateGalleryActivity(current: AtomicReference<Activity?>) {
+        val previous = checkNotNull(current.get())
+        val application = previous.application
+        val resumed = CountDownLatch(1)
+        val listener = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {
+                if (activity is MainActivity && activity !== previous) current.set(activity)
+            }
+            override fun onActivityResumed(activity: Activity) {
+                if (activity === current.get() && activity !== previous) resumed.countDown()
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        try {
+            test.runOnMainSync {
+                application.registerActivityLifecycleCallbacks(listener)
+                previous.recreate()
+            }
+            check(resumed.await(12, TimeUnit.SECONDS)) { "Recreated gallery activity did not resume" }
+            test.waitForIdleSync()
+        } finally {
+            test.runOnMainSync { application.unregisterActivityLifecycleCallbacks(listener) }
+        }
     }
 
     private fun selectFixtureDocument() {
@@ -225,6 +277,19 @@ internal class GalleryScenario(private val test: Instrumentation) {
     }
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
+
+    private fun galleryTiles() = nodes().filter { it.contentDescription?.toString() == "Фотография" }
+    private fun selectedTilePositions(tiles: List<AccessibilityNodeInfo>) =
+        tiles.mapIndexedNotNull { index, tile -> index.takeIf { tile.isSelected } }
+    private fun waitForSelectedGalleryTiles(count: Int): List<AccessibilityNodeInfo> {
+        val end = SystemClock.uptimeMillis() + 12000
+        do {
+            val tiles = galleryTiles()
+            if (tiles.count { it.isSelected } == count) return tiles
+            SystemClock.sleep(100)
+        } while (SystemClock.uptimeMillis() < end)
+        error("Missing UI: $count selected gallery photos")
+    }
 
     private fun nodes(): List<AccessibilityNodeInfo> = buildList {
         fun visit(node: AccessibilityNodeInfo?) {

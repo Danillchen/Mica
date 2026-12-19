@@ -1,6 +1,5 @@
 package mica.android
 
-import java.util.concurrent.CancellationException
 import mica.android.PollDraft.Issue
 import mica.android.PollSubmission.Result
 import org.junit.Assert.*
@@ -64,32 +63,52 @@ class PollDraftTest {
         assertEquals(listOf("", ""), PollDraft.restore(emptyList()).answers)
     }
 
-    @Test fun rapidRepeatAndReentrantSubmitNeverHandOffTwice() {
-        val draft = filledDraft("Когда?", listOf("Утром", "Вечером"))
-        val submission = PollSubmission()
-        var handoffs = 0
-
-        assertEquals(Result.Unavailable, submission.start(draft, false) { handoffs++ })
-        assertEquals(Result.Unavailable, submission.start(PollDraft(), true) { handoffs++ })
-        assertEquals(Result.Started, submission.start(draft, true) {
-            assertSame(draft, it)
-            handoffs++
-            assertEquals(Result.Unavailable, submission.start(draft, true) { handoffs++ })
-        })
-        assertEquals(Result.Unavailable, submission.start(draft, true) { handoffs++ })
-        assertEquals(1, handoffs)
+    @Test fun savedPollDraftIsRestoredOnlyInItsOriginalChat() {
+        val original = filledDraft("Вопрос", listOf("Один", "Два"))
+        val saved = original.saveForChat("source-chat")
+        assertEquals(original.save(), PollDraft.restoreForChat("source-chat", saved)?.save())
+        assertNull(PollDraft.restoreForChat("other-chat", saved))
+        assertNull(PollDraft.restoreForChat("source-chat", original.save()))
     }
 
-    @Test fun synchronousFailureRetainsTheDraftAndAllowsExplicitRetry() {
+    @Test fun inFlightHandoffDoesNotCloseEditorOrAllowAnotherSend() {
+        val started = PollSubmission.Editing.start(available = true)
+        assertEquals(PollSubmission.Sending, started)
+        assertFalse(started.closesEditor)
+        assertFalse(started.canSubmit)
+        assertTrue(started.locksDraft)
+        assertSame(started, started.start(available = true))
+        assertSame(started, started.start(available = false))
+        val accepted = started.complete(Result.Accepted)
+        assertTrue(accepted.closesEditor)
+        assertFalse(accepted.canSubmit)
+        assertSame(accepted, accepted.complete(Result.Rejected))
+    }
+
+    @Test fun localRefusalAndKnownRejectionLeaveDraftEditableForExplicitRetry() {
         val draft = filledDraft("Когда?", listOf("Утром", "Вечером"))
-        val submission = PollSubmission()
-        assertEquals(Result.Failed, submission.start(draft, true) { error("Fixture handoff failure") })
-        assertThrows(CancellationException::class.java) {
-            submission.start(draft, true) { throw CancellationException() }
+        val refused = PollSubmission.Editing.start(available = false)
+        val rejected = refused.start(available = true).complete(Result.Rejected)
+        assertEquals(PollSubmission.Refused, refused)
+        assertEquals(PollSubmission.Rejected, rejected)
+        listOf(refused, rejected).forEach {
+            assertTrue(it.canSubmit)
+            assertFalse(it.locksDraft)
+            assertFalse(it.closesEditor)
+            assertEquals(PollSubmission.Sending, it.start(available = draft.issue(true) == null))
         }
-        assertEquals(Result.Started, submission.start(draft, true) {
-            assertEquals(listOf("Утром", "Вечером"), it.answers)
-        })
+        assertEquals(listOf("Утром", "Вечером"), draft.answers)
+    }
+
+    @Test fun unclearDeliveryDoesNotCloseOrRetryUntilExistingHistoryReview() {
+        val unk = PollSubmission.Editing.start(available = true).complete(Result.Unconfirmed)
+        assertFalse(unk.closesEditor)
+        assertFalse(unk.canSubmit)
+        assertTrue(unk.locksDraft)
+        assertSame(unk, unk.start(available = true))
+        assertSame(unk, unk.complete(Result.Rejected))
+        assertTrue(unk.historyChecked(confirmed = true).closesEditor)
+        assertTrue(unk.historyChecked(confirmed = false).canSubmit)
     }
 
     private fun filledDraft(question: String, answers: List<String>): PollDraft {

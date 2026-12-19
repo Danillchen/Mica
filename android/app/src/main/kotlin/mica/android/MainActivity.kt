@@ -37,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
 class MainActivity : ComponentActivity() {
     private val model: ChatsViewModel by viewModels()
+    private val attachmentGallery: AttachmentGalleryViewModel by viewModels()
 
     private var galleryPermissionPending = false
     private val galleryAccessRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -68,8 +69,9 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshGalleryAccess() {
 
-        galleryAccessFlow.value =
-            GalleryPermissions.current(this)
+        val access = GalleryPermissions.current(this)
+        attachmentGallery.clearPhotosWithoutFullAccess(access)
+        galleryAccessFlow.value = access
     }
 
     internal fun requestGalleryAccess() {
@@ -451,6 +453,8 @@ class MainActivity : ComponentActivity() {
         pendingAttachmentPicker = AttachmentPickerRequest.restore(
             savedInstanceState?.getStringArrayList("mica.pending_attachment_picker")
         )
+        // Check the new Activity's permission before rendering a retained gallery opening.
+        refreshGalleryAccess()
         VoiceDraft.clearAbandoned(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -464,6 +468,7 @@ class MainActivity : ComponentActivity() {
             val mediaAccessRevision by galleryAccessRevision.collectAsStateWithLifecycle()
             val uploadProgress by model.uploadProgress.collectAsStateWithLifecycle()
             val ghostMode by model.ghostMode.collectAsStateWithLifecycle()
+            val pollSubmissions by model.pollSubmissions.collectAsStateWithLifecycle()
 
             val outgoingAttachments by
                 model.outgoingAttachments
@@ -473,6 +478,9 @@ class MainActivity : ComponentActivity() {
                 model.preparingAttachmentChats
                     .collectAsStateWithLifecycle()
             val navigationState = rememberSaveableStateHolder()
+            LaunchedEffect(conversation?.chat?.id) {
+                attachmentGallery.keepOnly(conversation?.chat?.id)
+            }
             if (screen.hasSnapshot && screen.connection != Connection.AuthorizationRequired) {
                 val opened = conversation
 
@@ -561,6 +569,7 @@ class MainActivity : ComponentActivity() {
                                     model::acknowledgeUnconfirmed,
                                 galleryAccess = mediaAccess,
                                 galleryAccessRevision = mediaAccessRevision,
+                                attachmentGallery = attachmentGallery,
                                 onGalleryPermission = ::requestGalleryAccess,
                                 onSelectPhotos = { uris ->
                                     confirmOutgoingSelection(active.chat.id, OutgoingAttachmentType.Photo, uris)
@@ -615,7 +624,9 @@ class MainActivity : ComponentActivity() {
                                 onMarks = model::updateMarks,
                                 onPin = model::pinMessage,
                                 onOptions = model::sendWithOptions,
-                                onPoll = model::sendPoll,
+                                pollSubmission = pollSubmissions[active.chat.id] ?: PollSubmission.Editing,
+                                onPoll = { poll -> model.sendPoll(active.chat.id, poll) },
+                                onClearPollSubmission = { model.clearPollSubmission(active.chat.id) },
                                 onSend = model::sendCurrentMessage
                             )
                         }

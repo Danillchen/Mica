@@ -1571,6 +1571,19 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         MutableStateFlow<ConversationState?>(null)
 
     val conversation = conversationFlow.asStateFlow()
+    private val pollSubmissionsFlow = MutableStateFlow<Map<String, PollSubmission>>(emptyMap())
+    val pollSubmissions = pollSubmissionsFlow.asStateFlow()
+
+    private fun updatePollSubmission(chatId: String, update: (PollSubmission) -> PollSubmission) {
+        pollSubmissionsFlow.update { states ->
+            val next = update(states[chatId] ?: PollSubmission.Editing)
+            if (next == PollSubmission.Editing) states - chatId else states + (chatId to next)
+        }
+    }
+
+    fun clearPollSubmission(chatId: String) = updatePollSubmission(chatId) {
+        if (it.canSubmit || it.closesEditor) PollSubmission.Editing else it
+    }
 
     private val previews = RecentHistory()
     private var historyWork: Job? = null
@@ -2015,6 +2028,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         unconfirmedDrafts.remove(current.chat.id)
         unconfirmedClientIds.remove(current.chat.id)
         standalonePending.remove(current.chat.id)
+        updatePollSubmission(current.chat.id) { it.historyChecked(confirmed = false) }
 
         conversationFlow.value = current.copy(
             sendUnconfirmed = false,
@@ -2663,7 +2677,14 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     fun sendCurrentMessage() = sendMessage(null)
     fun sendWithOptions(delivery: Delivery) = sendMessage(null, delivery = delivery)
-    fun sendPoll(poll: Value.Object) = sendMessage(null, poll = poll)
+    fun sendPoll(chatId: String, poll: Value.Object) {
+        if (pollSubmissionsFlow.value[chatId]?.canSubmit == false) return
+        if (conversationFlow.value?.chat?.id != chatId || state.value.connection != Connection.Ready) {
+            updatePollSubmission(chatId) { it.start(available = false) }
+            return
+        }
+        sendMessage(null, poll = poll)
+    }
     fun sendSticker(sticker: Sticker) = sendMessage(sticker)
 
     private fun sendMessage(sticker: Sticker?, poll: Value.Object? = null, delivery: Delivery = Delivery()) {
@@ -2671,8 +2692,11 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val chat = current.chat
         val chatId = chat.id
         val standalone = sticker != null || poll != null
-        if (standalone && current.editing != null || sticker != null && sticker.id <= 0) return
-        if (poll != null && !ChatTools.validPoll(poll)) return
+        fun refusePoll() {
+            if (poll != null) updatePollSubmission(chatId) { it.start(available = false) }
+        }
+        if (standalone && current.editing != null || sticker != null && sticker.id <= 0) return refusePoll()
+        if (poll != null && (!chat.canWriteMessages() || !ChatTools.validPoll(poll))) return refusePoll()
         if (delivery.whenMillis != null && delivery.whenMillis <= System.currentTimeMillis()) {
             actionNotice("Выберите время в будущем.")
             return
@@ -2681,7 +2705,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         current.editing?.let { editMessage(current, it); return }
         val replyId = current.reply?.id?.toBigIntegerOrNull()
         val attachments = outgoingAttachmentsFlow.value[chatId].orEmpty()
-        if (chatId in preparingAttachments) return
+        if (chatId in preparingAttachments) return refusePoll()
 
         if (
             current.status != ConversationStatus.Ready ||
@@ -2692,16 +2716,36 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 ChatKind.GROUP
             ) ||
             !ChatSend.validContent(text, if (!standalone) attachments.size else 1)
-        ) return
+        ) return refusePoll()
 
-        if (unconfirmedDrafts.containsKey(chatId)) return
+        if (unconfirmedDrafts.containsKey(chatId)) return refusePoll()
 
-        if (!sendingChats.add(chatId)) return
+        if (!sendingChats.add(chatId)) return refusePoll()
+        if (poll != null) updatePollSubmission(chatId) { it.start(available = true) }
 
         conversationFlow.value = current.copy(
             sending = true,
             sendError = null
         )
+
+        fun completePoll(result: PollSubmission.Result) {
+            if (poll != null) updatePollSubmission(chatId) { it.complete(result) }
+        }
+
+        fun keepUnknownPoll() {
+            if (poll == null || pollSubmissionsFlow.value[chatId] != PollSubmission.Sending) return
+            standalonePending.add(chatId)
+            unconfirmedDrafts[chatId] = ""
+            unconfirmedClientIds.remove(chatId)
+            val active = conversationFlow.value
+            if (active?.chat?.id == chatId) {
+                conversationFlow.value = active.copy(
+                    sendError = "Отправка не подтверждена. Проверьте историю перед повторной отправкой.",
+                    sendUnconfirmed = true
+                )
+            }
+            completePoll(PollSubmission.Result.Unconfirmed)
+        }
 
         val job = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
@@ -2774,6 +2818,12 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                             unconfirmedDrafts.containsKey(chatId)
                     )
                 }
+
+                completePoll(when (result) {
+                    SendState.ACCEPTED -> PollSubmission.Result.Accepted
+                    SendState.REJECTED -> PollSubmission.Result.Rejected
+                    SendState.UNCONFIRMED -> PollSubmission.Result.Unconfirmed
+                })
 
                 if (result == SendState.ACCEPTED && delivery.whenMillis != null) {
                     actionNotice("Сообщение запланировано.")
@@ -2851,10 +2901,12 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 }
 
             } catch (error: CancellationException) {
+                keepUnknownPoll()
                 throw error
             } catch (_: Exception) {
+                keepUnknownPoll()
                 val opened = conversationFlow.value
-                if (opened?.chat?.id == chatId) {
+                if (poll == null && opened?.chat?.id == chatId) {
                     conversationFlow.value = opened.copy(
                         sendError = "Не удалось загрузить вложения. Попробуйте снова."
                     )
@@ -2876,7 +2928,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 }
             }
         }
-        if (attachments.isNotEmpty()) {
+        if (poll == null && attachments.isNotEmpty()) {
             uploadJobs[chatId] = job
             uploadProgressFlow.update { it + (chatId to UploadProgress(0f)) }
         }
@@ -3124,6 +3176,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     unconfirmedDrafts.remove(chat.id)
                     unconfirmedClientIds.remove(chat.id)
                     if (!standalonePending.remove(chat.id)) clearOutgoingAttachments(chat.id)
+                    updatePollSubmission(chat.id) { it.historyChecked(confirmed = true) }
                 }
                 conversationFlow.value = recovered.copy(
                     refreshing = false,
@@ -3193,6 +3246,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         unconfirmedDrafts.clear()
         unconfirmedClientIds.clear()
         standalonePending.clear()
+        pollSubmissionsFlow.value = emptyMap()
         launchSupervisor(retry = false) {
             downloads.joinAll()
             fileTransfers.value = emptyMap()

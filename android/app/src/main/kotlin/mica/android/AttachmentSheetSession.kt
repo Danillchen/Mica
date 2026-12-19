@@ -12,6 +12,11 @@ internal class AttachmentSheetSession {
     }
 }
 
+/** An opening lives in memory and belongs only to its original conversation. */
+internal class AttachmentSheetOpening<T>(val chatId: String, private val state: T) {
+    fun forChat(currentChatId: String?): T? = state.takeIf { currentChatId == chatId }
+}
+
 internal fun <T> keepEligiblePhotos(
     chosen: List<T>,
     attached: Set<T>,

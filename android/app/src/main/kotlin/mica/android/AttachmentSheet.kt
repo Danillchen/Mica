@@ -40,19 +40,44 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
-private class AttachmentSheetUiState {
+internal class AttachmentSheetUiState {
     var expanded by mutableStateOf(false)
     var tab by mutableStateOf(OutgoingAttachmentType.Photo)
     var finishing by mutableStateOf(false)
     val session = AttachmentSheetSession()
+    // Partial-access choices live only in the current composition.
+    var fullAccessPhotos by mutableStateOf(emptyList<Uri>())
+}
+
+internal class AttachmentGalleryViewModel : ViewModel() {
+    private var opening by mutableStateOf<AttachmentSheetOpening<AttachmentSheetUiState>?>(null)
+
+    fun stateFor(chatId: String): AttachmentSheetUiState? = opening?.forChat(chatId)
+
+    fun open(chatId: String) {
+        if (stateFor(chatId) == null) opening = AttachmentSheetOpening(chatId, AttachmentSheetUiState())
+    }
+
+    fun close(chatId: String) {
+        if (stateFor(chatId) != null) opening = null
+    }
+
+    fun keepOnly(chatId: String?) {
+        if (opening?.forChat(chatId) == null) opening = null
+    }
+
+    fun clearPhotosWithoutFullAccess(access: GalleryAccess) {
+        if (access != GalleryAccess.Full) opening?.let { stateFor(it.chatId)?.fullAccessPhotos = emptyList() }
+    }
 }
 
 @Composable
 internal fun AttachmentSheet(
-    visible: Boolean,
+    opened: AttachmentSheetUiState?,
     access: GalleryAccess,
     accessRevision: Int,
     existing: List<OutgoingAttachment>,
@@ -61,8 +86,8 @@ internal fun AttachmentSheet(
     onSystemPicker: (OutgoingAttachmentType) -> Unit,
     onPhotos: (List<Uri>) -> Unit
 ) {
-    // Start clean before the first frame of an opening. Retain the old view for its exit animation only.
-    val opened = if (visible) remember { AttachmentSheetUiState() } else null
+    val visible = opened != null
+    // Retain a closed opening here only to render the existing exit animation.
     var leaving by remember { mutableStateOf<AttachmentSheetUiState?>(null) }
     if (opened != null) SideEffect { leaving = opened }
     val panel = opened ?: leaving
@@ -72,6 +97,7 @@ internal fun AttachmentSheet(
         val current = panel ?: return
         current.session.finish(visible) {
             current.finishing = true
+            current.fullAccessPhotos = emptyList()
             action()
         }
     }
@@ -108,13 +134,25 @@ internal fun AttachmentSheet(
                 existing.filter { it.type == photoType }.map { it.uri }.toSet()
             }
             // Partial access can change its permitted files without changing the displayed access level.
-            var chosen by remember(current, access, accessRevision.takeUnless { access == GalleryAccess.Full }) {
+            var partialChoices by remember(current, access, accessRevision) {
                 mutableStateOf(emptyList<Uri>())
+            }
+            val chosen = when (access) {
+                GalleryAccess.Full -> current.fullAccessPhotos
+                GalleryAccess.Partial -> partialChoices
+                GalleryAccess.Denied -> emptyList()
+            }
+            fun choose(photos: List<Uri>) {
+                when (access) {
+                    GalleryAccess.Full -> current.fullAccessPhotos = photos
+                    GalleryAccess.Partial -> partialChoices = photos
+                    GalleryAccess.Denied -> Unit
+                }
             }
             val selected = remember(chosen, attachedUris, available) {
                 keepEligiblePhotos(chosen, attachedUris, available)
             }
-            SideEffect { if (chosen != selected) chosen = selected }
+            SideEffect { if (chosen != selected) choose(selected) }
             // Keep grid pages, cache and scroll position across Gallery/File tab changes, not across openings.
             val gallery = key(current, access, accessRevision) {
                 val list = rememberLazyGridState()
@@ -199,12 +237,13 @@ internal fun AttachmentSheet(
                                 enabled = enabled,
                                 onToggle = { uri ->
                                     if (enabled && uri !in attachedUris) {
-                                        val eligible = keepEligiblePhotos(chosen, attachedUris, available)
+                                        val currentChoices = if (access == GalleryAccess.Full) current.fullAccessPhotos else partialChoices
+                                        val eligible = keepEligiblePhotos(currentChoices, attachedUris, available)
                                         val next = toggleAttachmentSelection(eligible, uri, available)
                                         if (next === eligible) {
                                             Toast.makeText(context, "Максимум 10 вложений", Toast.LENGTH_SHORT).show()
                                         }
-                                        chosen = next
+                                        choose(next)
                                     }
                                 },
                                 onSystemPicker = { showSystemPicker(photoType) }
@@ -215,7 +254,8 @@ internal fun AttachmentSheet(
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.End) {
                             SheetAction("Добавить · ${selected.size}", emphasized = true, enabled = enabled) {
-                                val batch = keepEligiblePhotos(chosen, attachedUris, available)
+                                val currentChoices = if (access == GalleryAccess.Full) current.fullAccessPhotos else partialChoices
+                                val batch = keepEligiblePhotos(currentChoices, attachedUris, available)
                                 if (batch.isNotEmpty()) finish { onPhotos(batch) }
                             }
                         }

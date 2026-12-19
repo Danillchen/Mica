@@ -1,7 +1,5 @@
 package mica.android
 
-import java.util.concurrent.CancellationException
-
 @ConsistentCopyVisibility
 internal data class PollDraft private constructor(
     val question: String,
@@ -46,12 +44,16 @@ internal data class PollDraft private constructor(
 
     // Only the editable text and order need to survive configuration changes.
     fun save(): List<String> = listOf(question) + answers
+    fun saveForChat(chatId: String): List<String> = listOf(chatId) + save()
 
     companion object {
         const val QUESTION_LIMIT = 255
         const val OPTION_LIMIT = 100
         const val MIN_OPTIONS = 2
         const val MAX_OPTIONS = 10
+
+        fun restoreForChat(chatId: String, saved: List<String>): PollDraft? =
+            saved.takeIf { it.firstOrNull() == chatId }?.let { restore(it.drop(1)) }
 
         fun restore(saved: List<String>): PollDraft {
             val question = saved.firstOrNull().orEmpty().take(QUESTION_LIMIT)
@@ -64,23 +66,25 @@ internal data class PollDraft private constructor(
     }
 }
 
-/** Prevents repeat handoffs from a double tap before the editor closes. */
-internal class PollSubmission {
-    enum class Result { Unavailable, Started, Failed }
-    private var started = false
+/** View-model receipt state, distinct from keeping the editor's draft. */
+internal enum class PollSubmission {
+    Editing, Refused, Sending, Rejected, Unconfirmed, Accepted;
 
-    fun start(draft: PollDraft, canPublish: Boolean, handoff: (PollDraft) -> Unit): Result {
-        if (started || draft.issue(canPublish) != null) return Result.Unavailable
-        started = true
-        return try {
-            handoff(draft)
-            Result.Started
-        } catch (error: CancellationException) {
-            started = false
-            throw error
-        } catch (_: Exception) {
-            started = false
-            Result.Failed
-        }
+    enum class Result { Rejected, Unconfirmed, Accepted }
+
+    val canSubmit: Boolean get() = this == Editing || this == Refused || this == Rejected
+    val locksDraft: Boolean get() = this == Sending || this == Unconfirmed || this == Accepted
+    val closesEditor: Boolean get() = this == Accepted
+
+    fun start(available: Boolean): PollSubmission =
+        if (!canSubmit) this else if (available) Sending else Refused
+
+    fun complete(result: Result): PollSubmission = if (this != Sending) this else when (result) {
+        Result.Rejected -> Rejected
+        Result.Unconfirmed -> Unconfirmed
+        Result.Accepted -> Accepted
     }
+
+    fun historyChecked(confirmed: Boolean): PollSubmission =
+        if (this != Unconfirmed) this else if (confirmed) Accepted else Editing
 }

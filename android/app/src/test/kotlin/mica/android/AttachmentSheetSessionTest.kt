@@ -32,4 +32,12 @@ class AttachmentSheetSessionTest {
         assertEquals(listOf(9, 5, 4), keepEligiblePhotos(selected, setOf(3), available = 10))
         assertTrue(keepEligiblePhotos(selected, emptySet(), available = 0).isEmpty())
     }
+
+    @Test fun anotherActivityCanReuseAnOpeningButAnotherConversationCannot() {
+        val selected = mutableListOf("first photo", "other photo")
+        val retained = AttachmentSheetOpening("original chat", selected)
+        assertSame(selected, retained.forChat("original chat"))
+        assertNull(retained.forChat("another chat"))
+        assertNull(retained.forChat(null))
+    }
 }

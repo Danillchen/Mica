@@ -35,21 +35,36 @@ import mica.network.*
 import kotlinx.coroutines.launch
 
 private val PollAccent = Color(0xFF9AC7FA)
-private val PollDraftSaver = listSaver<PollDraft, String>(save = { it.save() }, restore = { PollDraft.restore(it) })
+internal fun pollDraftSaver(chatId: String) = listSaver<PollDraft, String>(
+    save = { it.saveForChat(chatId) },
+    restore = { PollDraft.restoreForChat(chatId, it) }
+)
 
 @Composable
-internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) -> Unit, close: () -> Unit) {
-    var draft by rememberSaveable(stateSaver = PollDraftSaver) { mutableStateOf(PollDraft()) }
+internal fun PollEditor(
+    draftState: MutableState<PollDraft>,
+    canPublish: Boolean,
+    submission: PollSubmission,
+    send: (mica.protocol.Value.Object) -> Unit,
+    reviewHistory: () -> Unit,
+    close: () -> Unit
+) {
+    var draft by draftState
     var discard by rememberSaveable { mutableStateOf(false) }
     var focusOption by remember { mutableStateOf<Int?>(null) }
-    var failedDraft by remember { mutableStateOf<PollDraft?>(null) }
-    val submission = remember { PollSubmission() }
+    var preparationFailed by remember(draft) { mutableStateOf(false) }
     val scroll = rememberScrollState()
     val discardScroll = rememberScrollState()
     val issue = draft.issue(canPublish)
+    val editable = !submission.locksDraft
 
     fun requestClose() {
-        if (draft.hasContent) discard = true else close()
+        when {
+            submission == PollSubmission.Unconfirmed -> reviewHistory()
+            !editable -> Unit
+            draft.hasContent -> discard = true
+            else -> close()
+        }
     }
 
     Dialog(
@@ -88,8 +103,13 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                     )
                     IconControl(
                         Symbol.Close,
-                        if (discard) "Вернуться к редактированию" else "Закрыть опрос",
-                        Modifier.size(48.dp)
+                        when {
+                            discard -> "Вернуться к редактированию"
+                            submission == PollSubmission.Unconfirmed -> "К истории чата"
+                            else -> "Закрыть опрос"
+                        },
+                        Modifier.size(48.dp),
+                        enabled = editable || submission == PollSubmission.Unconfirmed
                     ) {
                         if (discard) discard = false else {
                             keyboard?.hide()
@@ -119,7 +139,7 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                         PollInput(
                             draft.question, "Вопрос", "Что хотите спросить?",
                             { draft = draft.withQuestion(it) }, Modifier.fillMaxWidth(),
-                            emphasized = true, imeAction = ImeAction.Next
+                            emphasized = true, editable = editable, imeAction = ImeAction.Next
                         )
                         Spacer(Modifier.height(2.dp))
                         PollSectionLabel("Варианты ответа", "${draft.options.size}/${PollDraft.MAX_OPTIONS}")
@@ -149,11 +169,12 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                                         { draft = draft.withOptionText(option.id, it) },
                                         Modifier.weight(1f).focusRequester(requester),
                                         duplicate = option.id in duplicates,
+                                        editable = editable,
                                         imeAction = if (index < draft.options.lastIndex) ImeAction.Next else ImeAction.Done
                                     )
                                     if (draft.canRemove) IconControl(
                                         Symbol.Delete, "Удалить вариант ${index + 1}",
-                                        Modifier.size(48.dp), color = Palette.muted
+                                        Modifier.size(48.dp), color = Palette.muted, enabled = editable
                                     ) { draft = draft.removeOption(option.id) }
                                 }
                             }
@@ -168,7 +189,7 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                                         draft = next
                                     }
                                 },
-                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = editable
                             ) {
                                 Row(
                                     Modifier.fillMaxWidth().padding(horizontal = 10.dp),
@@ -183,14 +204,21 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                         BasicText("Можно выбрать один ответ. Голоса могут быть видны участникам.", style = Type.secondary)
                     }
                     DividerLine()
-                    PollEditorFooter(issue, failedDraft == draft) {
-                        failedDraft = null
-                        when (submission.start(draft, canPublish) { ready ->
-                            send(ChatTools.createPoll(ready.question, ready.answers))
-                        }) {
-                            PollSubmission.Result.Started -> { keyboard?.hide(); close() }
-                            PollSubmission.Result.Failed -> { failedDraft = draft }
-                            PollSubmission.Result.Unavailable -> Unit
+                    PollEditorFooter(issue, submission, preparationFailed, reviewHistory) {
+                        if (issue == null && submission.canSubmit) {
+                            val poll = try {
+                                ChatTools.createPoll(draft.question, draft.answers)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                preparationFailed = true
+                                null
+                            }
+                            if (poll != null) {
+                                preparationFailed = false
+                                keyboard?.hide()
+                                send(poll)
+                            }
                         }
                     }
                 }
@@ -200,13 +228,21 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
 }
 
 @Composable
-private fun PollEditorFooter(issue: PollDraft.Issue?, failed: Boolean, publish: () -> Unit) {
-    val hint = when (issue) {
-        PollDraft.Issue.Unavailable -> "Отправка пока недоступна. Можно редактировать опрос."
-        PollDraft.Issue.MissingQuestion -> "Введите вопрос."
-        PollDraft.Issue.MissingOption -> "Заполните все варианты или удалите лишние."
-        PollDraft.Issue.DuplicateOptions -> "Варианты ответа должны различаться."
-        null -> if (failed) "Не удалось отправить. Проверьте поля и попробуйте ещё раз." else null
+private fun PollEditorFooter(
+    issue: PollDraft.Issue?, submission: PollSubmission, preparationFailed: Boolean,
+    reviewHistory: () -> Unit, publish: () -> Unit
+) {
+    val hint = when {
+        submission == PollSubmission.Sending -> "Отправляем опрос…"
+        submission == PollSubmission.Unconfirmed -> "Отправка не подтверждена. Черновик сохранён. Проверьте историю чата."
+        issue == PollDraft.Issue.Unavailable -> "Отправка пока недоступна. Можно редактировать опрос."
+        issue == PollDraft.Issue.MissingQuestion -> "Введите вопрос."
+        issue == PollDraft.Issue.MissingOption -> "Заполните все варианты или удалите лишние."
+        issue == PollDraft.Issue.DuplicateOptions -> "Варианты ответа должны различаться."
+        preparationFailed -> "Не удалось подготовить опрос. Проверьте вопрос и варианты ответа."
+        submission == PollSubmission.Refused -> "Отправка не началась. Можно попробовать ещё раз."
+        submission == PollSubmission.Rejected -> "Опрос не отправлен. Можно попробовать ещё раз."
+        else -> null
     }
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -215,11 +251,17 @@ private fun PollEditorFooter(issue: PollDraft.Issue?, failed: Boolean, publish: 
         if (hint != null) BasicText(
             hint, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             Type.secondary.copy(
-                color = if (issue == PollDraft.Issue.DuplicateOptions || (issue == null && failed)) Palette.danger
+                color = if (issue == PollDraft.Issue.DuplicateOptions || preparationFailed ||
+                    submission == PollSubmission.Refused || submission == PollSubmission.Rejected ||
+                    submission == PollSubmission.Unconfirmed) Palette.danger
                 else Palette.muted
             )
         )
-        val enabled = issue == null
+        if (submission == PollSubmission.Unconfirmed) {
+            MenuRow("К истории чата", reviewHistory)
+            return@Column
+        }
+        val enabled = issue == null && submission.canSubmit
         val ink = if (enabled) Palette.canvas else Palette.muted
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Metrics.large)
@@ -252,6 +294,7 @@ private fun PollInput(
     modifier: Modifier,
     emphasized: Boolean = false,
     duplicate: Boolean = false,
+    editable: Boolean = true,
     imeAction: ImeAction
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -260,6 +303,7 @@ private fun PollInput(
     BasicTextField(
         value = text,
         onValueChange = onText,
+        readOnly = !editable,
         singleLine = true,
         textStyle = Type.body.copy(fontSize = if (emphasized) 18.sp else 16.sp),
         cursorBrush = SolidColor(PollAccent),

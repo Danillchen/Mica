@@ -12,10 +12,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.ResolvedTextDirection
 import androidx.compose.ui.unit.*
+import java.time.ZoneId
 import kotlin.math.ceil
 
 internal fun sameMessageRun(
-    previous: ConversationMessage?, next: ConversationMessage?, group: Boolean
+    previous: ConversationMessage?, next: ConversationMessage?, group: Boolean,
+    zone: ZoneId = ZoneId.systemDefault()
 ): Boolean {
     if (previous == null || next == null || previous.removed || next.removed) return false
     if (previous.outgoing != next.outgoing || previous.senderId != next.senderId) return false
@@ -23,7 +25,8 @@ internal fun sameMessageRun(
     if (previous.extras.sticker != null || next.extras.sticker != null) return false
     val start = previous.time ?: return false
     val end = next.time ?: return false
-    return start > 0 && end >= start && end - start <= 5 * 60_000L && messageDay(start) == messageDay(end)
+    return start > 0 && end >= start && end - start <= 5 * 60_000L &&
+        messageDay(start, zone) == messageDay(end, zone)
 }
 
 internal fun bubbleShape(outgoing: Boolean, joinedAbove: Boolean, joinedBelow: Boolean): RoundedCornerShape {

@@ -50,11 +50,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
 import java.time.LocalDate
-import java.util.Locale
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 @Composable
 internal fun ConversationScreen(
@@ -72,6 +69,7 @@ internal fun ConversationScreen(
     onAcknowledgeUnconfirmed: () -> Unit,
     galleryAccess: GalleryAccess,
     galleryAccessRevision: Int,
+    attachmentGallery: AttachmentGalleryViewModel,
     onGalleryPermission: () -> Unit,
     onSelectAttachment: (OutgoingAttachmentType) -> Unit,
     onSelectPhotos: (List<android.net.Uri>) -> Unit,
@@ -93,18 +91,25 @@ internal fun ConversationScreen(
     onMarks: (List<TextMark>) -> Unit,
     onPin: (ConversationMessage?, Boolean) -> Unit,
     onOptions: (mica.network.Delivery) -> Unit,
+    pollSubmission: PollSubmission,
     onPoll: (mica.protocol.Value.Object) -> Unit,
+    onClearPollSubmission: () -> Unit,
     onSend: () -> Unit
 ) {
     var details by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var tools by remember(state.chat.id) { mutableStateOf(false) }
     var lookup by remember(state.chat.id) { mutableStateOf<String?>(null) }
-    var pollEditor by rememberSaveable(state.chat.id) { mutableStateOf(false) }
+    val pollEditorState = key(state.chat.id) { rememberSaveable { mutableStateOf(false) } }
+    var pollEditor by pollEditorState
+    val draftSaver = remember(state.chat.id) { pollDraftSaver(state.chat.id) }
+    val pollDraftState = rememberSaveable(state.chat.id, stateSaver = draftSaver) { mutableStateOf(PollDraft()) }
+    var pollDraft by pollDraftState
     var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var unpin by remember(state.chat.id) { mutableStateOf(false) }
     var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
-    var sheetOpen by rememberSaveable(state.chat.id) { mutableStateOf(false) }
+    val galleryOpening = attachmentGallery.stateFor(state.chat.id).takeIf { screenActive }
+    val sheetOpen = galleryOpening != null
     var textSelection by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
@@ -162,7 +167,7 @@ internal fun ConversationScreen(
     }
     fun back() {
         when {
-            sheetOpen -> sheetOpen = false
+            sheetOpen -> attachmentGallery.close(state.chat.id)
             hasActions || tools -> clearActions()
             selectedIds.isNotEmpty() -> selectedIds = emptySet()
             state.editing != null || state.reply != null -> onCancelMode()
@@ -172,7 +177,7 @@ internal fun ConversationScreen(
     BackHandler(onBack = ::back)
     LaunchedEffect(screenActive) {
         if (!screenActive) {
-            sheetOpen = false
+            attachmentGallery.close(state.chat.id)
             clearActions()
             selectedIds = emptySet()
             forward = emptyList()
@@ -183,6 +188,7 @@ internal fun ConversationScreen(
     val listState = rememberLazyListState()
     // The newest message anchors the bottom even while the IME or action panel resizes the viewport.
     val timeline = remember(state.messages) { state.messages.asReversed() }
+    val calendar = rememberConversationCalendar(screenActive && timeline.isNotEmpty())
     val group = state.chat.kind == mica.network.ChatKind.GROUP
     val scope = rememberCoroutineScope()
 
@@ -200,10 +206,25 @@ internal fun ConversationScreen(
 
     val canPublish = canReact && state.status == ConversationStatus.Ready && !state.sending &&
         state.editing == null && !state.loadingOlder && !state.sendUnconfirmed && !preparingAttachments
+    fun clearPollDraft() {
+        keyboard?.hide()
+        pollEditor = false
+        pollDraft = PollDraft()
+        onClearPollSubmission()
+    }
+
+    LaunchedEffect(pollSubmission, screenActive) {
+        if (screenActive && pollSubmission.closesEditor) clearPollDraft()
+    }
     // Keep the draft open during a reconnect or history load; only publishing is gated.
     if (pollEditor && screenActive) {
         key(state.chat.id) {
-            PollEditor(canPublish = canPublish, send = onPoll) { keyboard?.hide(); pollEditor = false }
+            PollEditor(
+                draftState = pollDraftState,
+                canPublish = canPublish, submission = pollSubmission, send = onPoll,
+                reviewHistory = { keyboard?.hide(); pollEditor = false },
+                close = ::clearPollDraft
+            )
         }
     }
     lookup?.let {
@@ -353,9 +374,9 @@ internal fun ConversationScreen(
                 Column(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = Metrics.gap)) {
                     MenuRow("Поиск сообщений", { tools = false; lookup = "search" }, icon = Symbol.Search)
                     MenuRow("Отложенные сообщения", { tools = false; lookup = "delayed" }, icon = Symbol.Clock)
-                    if (state.chat.canWriteMessages()) MenuRow("Создать опрос", {
+                    if (state.chat.canWriteMessages()) MenuRow(if (pollDraft.hasContent) "Черновик опроса" else "Создать опрос", {
                         tools = false; pollEditor = true
-                    }, enabled = canPublish, icon = Symbol.Poll)
+                    }, enabled = (canPublish || pollDraft.hasContent) && !pollSubmission.closesEditor, icon = Symbol.Poll)
                     DividerLine()
                 }
             }
@@ -450,15 +471,18 @@ internal fun ConversationScreen(
                                 }) { index, message ->
                                     val previous = timeline.getOrNull(index + 1)
                                     val next = timeline.getOrNull(index - 1)
-                                    val day = remember(message.time) { messageDay(message.time) }
-                                    val firstOfDay = day != null && day != remember(previous?.time) { messageDay(previous?.time) }
-                                    val above = remember(previous, message, group) { sameMessageRun(previous, message, group) }
-                                    val below = remember(next, message, group) { sameMessageRun(message, next, group) }
+                                    val zone = calendar.zone
+                                    val day = remember(message.time, zone) { messageDay(message.time, zone) }
+                                    val firstOfDay = day != null &&
+                                        day != remember(previous?.time, zone) { messageDay(previous?.time, zone) }
+                                    val above = remember(previous, message, group, zone) { sameMessageRun(previous, message, group, zone) }
+                                    val below = remember(next, message, group, zone) { sameMessageRun(message, next, group, zone) }
                                     Column(Modifier.fillMaxWidth()) {
-                                        if (firstOfDay && day != null) ConversationDateSeparator(day)
+                                        if (firstOfDay && day != null) ConversationDateSeparator(day, calendar)
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
                                             message = message, chat = state.chat, catalog = catalog, player = player,
+                                            zone = zone,
                                             joinedAbove = above, joinedBelow = below,
                                             author = if (group && !message.outgoing)
                                                 profiles[message.senderId] else null,
@@ -779,7 +803,7 @@ internal fun ConversationScreen(
                     onOpenAttachments = {
                         focusManager.clearFocus()
                         keyboard?.hide()
-                        sheetOpen = true
+                        if (screenActive) attachmentGallery.open(state.chat.id)
                     },
                     attachmentEnabled =
                         state.editing == null && screenActive &&
@@ -801,22 +825,24 @@ internal fun ConversationScreen(
                 )
             }
         }
-        AttachmentSheet(
-            visible = screenActive && sheetOpen,
-            access = galleryAccess,
-            accessRevision = galleryAccessRevision,
-            existing = outgoingAttachments,
-            onDismiss = { sheetOpen = false },
-            onPermission = onGalleryPermission,
-            onSystemPicker = { type ->
-                sheetOpen = false
-                onSelectAttachment(type)
-            },
-            onPhotos = {
-                sheetOpen = false
-                onSelectPhotos(it)
-            }
-        )
+        key(state.chat.id) {
+            AttachmentSheet(
+                opened = galleryOpening,
+                access = galleryAccess,
+                accessRevision = galleryAccessRevision,
+                existing = outgoingAttachments,
+                onDismiss = { attachmentGallery.close(state.chat.id) },
+                onPermission = onGalleryPermission,
+                onSystemPicker = { type ->
+                    attachmentGallery.close(state.chat.id)
+                    onSelectAttachment(type)
+                },
+                onPhotos = {
+                    attachmentGallery.close(state.chat.id)
+                    onSelectPhotos(it)
+                }
+            )
+        }
     }
 }
 
@@ -825,6 +851,7 @@ private fun ConversationBubble(
     player: ConversationPlayer,
     message: ConversationMessage,
     chat: Chat,
+    zone: ZoneId,
     catalog: MessageCatalog,
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
@@ -976,7 +1003,7 @@ private fun ConversationBubble(
                         fileTransfers = fileTransfers,
                         onFileAction = onFileAction
                     )
-                    if (voiceOnly) MessageStamp(message, Modifier.align(Alignment.BottomEnd))
+                    if (voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.BottomEnd))
                 }
 
                 if (!message.text.isNullOrBlank()) {
@@ -1009,7 +1036,7 @@ private fun ConversationBubble(
                 message.extras.marks.isEmpty() && message.extras.reactions.counts.isEmpty() &&
                 !message.hasAttachments && !message.text.contains("http", ignoreCase = true)
             if (inlineTime) {
-                StampedText(message.text.orEmpty()) { MessageStamp(message, Modifier) }
+                StampedText(message.text.orEmpty()) { MessageStamp(message, zone, Modifier) }
             } else if (content != null) {
                 if (!message.removed && !message.text.isNullOrBlank()) {
                     RichMessage(content, message.extras.marks, !selectionMode)
@@ -1037,32 +1064,20 @@ private fun ConversationBubble(
             }
 
             if (!message.removed && !selectionMode && message.extras.reactions.counts.isNotEmpty()) ReactionBar(message.extras.reactions, onReact, onDetails)
-            if (!inlineTime && !voiceOnly) MessageStamp(message, Modifier.align(Alignment.End).padding(top = 2.dp))
+            if (!inlineTime && !voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.End).padding(top = 2.dp))
         }
     }
 }
 
 @Composable
-private fun MessageStamp(message: ConversationMessage, modifier: Modifier) {
-    val time = remember(message.time) { conversationTime(message.time) }
+private fun MessageStamp(message: ConversationMessage, zone: ZoneId, modifier: Modifier) {
+    val time = remember(message.time, zone) { conversationTime(message.time, zone) }
     if (time.isBlank()) return
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         BasicText(if (message.edited && !message.removed) "изменено · $time" else time,
             style = uiStyle(color = Palette.muted, fontSize = 11.sp))
         if (message.outgoing && !message.removed) MessageAcceptedIndicator()
     }
-}
-
-private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
-
-private fun conversationTime(timestamp: Long?): String {
-    if (timestamp == null || timestamp <= 0) return ""
-
-    return runCatching {
-        Instant.ofEpochMilli(timestamp)
-            .atZone(ZoneId.systemDefault())
-            .format(timeFormat)
-    }.getOrDefault("")
 }
 
 @Composable
@@ -1243,53 +1258,10 @@ private fun MessageComposer(
         }, send = { picker = false; onSendSticker(it) }, dismiss = { picker = false })
 }
 
-internal fun messageDay(
-    timestamp: Long?
-): LocalDate? {
-    if (timestamp == null || timestamp <= 0) {
-        return null
-    }
-
-    return runCatching {
-        Instant.ofEpochMilli(timestamp)
-            .atZone(ZoneId.systemDefault())
-            .toLocalDate()
-    }.getOrNull()
-}
-
-private fun conversationDateLabel(
-    day: LocalDate
-): String {
-    val today = LocalDate.now()
-
-    return when {
-        day == today -> "Сегодня"
-
-        day == today.minusDays(1) -> "Вчера"
-
-        day.year == today.year -> {
-            day.format(
-                DateTimeFormatter.ofPattern(
-                    "d MMMM",
-                    Locale.forLanguageTag("ru-RU")
-                )
-            )
-        }
-
-        else -> {
-            day.format(
-                DateTimeFormatter.ofPattern(
-                    "d MMMM yyyy",
-                    Locale.forLanguageTag("ru-RU")
-                )
-            ) + " г."
-        }
-    }
-}
-
 @Composable
 private fun ConversationDateSeparator(
-    day: LocalDate
+    day: LocalDate,
+    calendar: ConversationCalendar
 ) {
     Box(
         modifier = Modifier
@@ -1308,7 +1280,7 @@ private fun ConversationDateSeparator(
                 )
         ) {
             BasicText(
-                text = remember(day) { conversationDateLabel(day) },
+                text = remember(day, calendar.today) { calendar.label(day) },
                 style = uiStyle(
                     color = Palette.muted,
                     fontSize = 12.sp,
