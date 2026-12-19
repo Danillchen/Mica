@@ -1,5 +1,10 @@
 package mica.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -15,7 +20,12 @@ import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import mica.network.*
 
 @Composable
@@ -116,8 +126,38 @@ internal fun MessageLookup(
 @Composable
 internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
+    val appContext = context.applicationContext
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var whenAt by remember { mutableStateOf<Long?>(null) }
     var silent by remember { mutableStateOf(false) }
+    var clock by remember { mutableStateOf(deliveryWallClock()) }
+    var clockSignal by remember { mutableIntStateOf(0) }
+    val selectedTime = whenAt
+
+    if (selectedTime != null) DisposableEffect(appContext) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { clockSignal++ }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        }
+        if (Build.VERSION.SDK_INT >= 33) appContext.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else appContext.registerReceiver(receiver, filter)
+        onDispose { appContext.unregisterReceiver(receiver) }
+    }
+    LaunchedEffect(lifecycle, selectedTime, clockSignal) {
+        if (selectedTime == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (isActive) {
+                val reading = deliveryWallClock()
+                clock = reading
+                delay(checkNotNull(deliveryScheduleRefreshDelayMillis(selectedTime, reading.now)))
+            }
+        }
+    }
+
+    val schedule = deliveryScheduleStatus(selectedTime, clock.now)
     ActionPanel("Отправка", close) {
         FeatureButton(if (silent) "✓ Без звука" else "Без звука", silent) { silent = !silent }
         MessageActionText("Выбрать дату и время", {
@@ -126,22 +166,37 @@ internal fun DeliveryDialog(send: (Delivery) -> Unit, close: () -> Unit) {
                 android.app.TimePickerDialog(context, R.style.MimpDialog, { _, h, min ->
                     c.set(y, m, d, h, min, 0)
                     c.set(java.util.Calendar.MILLISECOND, 0)
+                    clock = deliveryWallClock()
                     whenAt = c.timeInMillis
                 }, c.get(java.util.Calendar.HOUR_OF_DAY), c.get(java.util.Calendar.MINUTE), true).show()
             }, c.get(java.util.Calendar.YEAR), c.get(java.util.Calendar.MONTH), c.get(java.util.Calendar.DAY_OF_MONTH))
                 .apply { datePicker.minDate = System.currentTimeMillis() }.show()
         })
-        whenAt?.let { time ->
-            BasicText(java.text.SimpleDateFormat("dd.MM.yyyy HH:mm z", java.util.Locale.getDefault()).format(java.util.Date(time)),
-                style = uiStyle(color = Palette.ink, fontSize = 16.sp))
-            if (time <= System.currentTimeMillis()) BasicText("Укажите время в будущем.", style = uiStyle(color = Palette.ink))
+        selectedTime?.let { time ->
+            val label = remember(time, clock.zone) {
+                java.text.SimpleDateFormat("dd.MM.yyyy HH:mm z", java.util.Locale.getDefault())
+                    .apply { timeZone = clock.zone }.format(java.util.Date(time))
+            }
+            BasicText(label, style = uiStyle(color = Palette.ink, fontSize = 16.sp))
+            if (schedule == DeliveryScheduleStatus.Expired) BasicText(
+                "Укажите время в будущем.", Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                style = uiStyle(color = Palette.ink)
+            )
         }
-        MessageActionText(if (whenAt == null) "Отправить сейчас" else "Запланировать", {
-            close()
-            send(Delivery(!silent, whenAt))
-        }, enabled = whenAt?.let { it > System.currentTimeMillis() } ?: true)
+        MessageActionText(if (selectedTime == null) "Отправить сейчас" else "Запланировать", {
+            val reading = deliveryWallClock()
+            clock = reading
+            submitDeliveryIfCurrent(whenAt, silent, reading.now) { notify, time ->
+                close()
+                send(Delivery(notify, time))
+            }
+        }, enabled = schedule != DeliveryScheduleStatus.Expired)
     }
 }
+
+private data class DeliveryWallClock(val now: Long, val zone: java.util.TimeZone)
+
+private fun deliveryWallClock() = DeliveryWallClock(System.currentTimeMillis(), java.util.TimeZone.getDefault())
 
 @Composable
 internal fun MentionSuggestions(members: Map<String, String>, catalog: MessageCatalog, query: String,

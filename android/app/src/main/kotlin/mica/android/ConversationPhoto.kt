@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -32,6 +33,7 @@ internal fun ConversationPhoto(
     attachment: ChatAttachment.Photo,
     modifier: Modifier = Modifier,
     allowNetwork: Boolean = false,
+    interactive: Boolean = true,
     forcedAspectRatio: Float? = null,
     imageContentScale: ContentScale = ContentScale.Fit,
     onOpen: (ChatAttachment.Photo) -> Unit = {}
@@ -141,6 +143,16 @@ internal fun ConversationPhoto(
     }
 
     val shape = Metrics.shape
+    val image = bitmap
+    // A disabled clickable can still intercept a pointer gesture. Omit it so the bubble selects.
+    val tap = when {
+        !interactive -> Modifier
+        loadState == PhotoLoadState.Ready && image != null ->
+            Modifier.clickable(onClickLabel = "Открыть фотографию", role = Role.Button) { onOpen(attachment) }
+        loadState == PhotoLoadState.Failed ->
+            Modifier.clickable(onClickLabel = "Повторить загрузку", role = Role.Button) { retryVersion++ }
+        else -> Modifier
+    }
 
     Box(
         modifier = modifier
@@ -149,11 +161,10 @@ internal fun ConversationPhoto(
             .background(Palette.panel)
             .semantics {
                 contentDescription = "Фотография"
-            },
+            }
+            .then(tap),
         contentAlignment = Alignment.Center
     ) {
-
-        val image = bitmap
 
         when {
 
@@ -167,11 +178,7 @@ internal fun ConversationPhoto(
                 Image(
                     bitmap = imageBitmap,
                     contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable {
-                            onOpen(attachment)
-                        },
+                    modifier = Modifier.fillMaxSize(),
                     contentScale = imageContentScale
                 )
             }
@@ -184,19 +191,10 @@ internal fun ConversationPhoto(
             }
 
             loadState == PhotoLoadState.Failed -> {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .clickable {
-                            retryVersion++
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    PhotoPlaceholder(
-                        title = "Повторить загрузку",
-                        color = Palette.ink
-                    )
-                }
+                PhotoPlaceholder(
+                    title = if (interactive) "Повторить загрузку" else "Не удалось загрузить фото",
+                    color = if (interactive) Palette.ink else Palette.muted
+                )
             }
 
             loadState == PhotoLoadState.Unavailable -> {

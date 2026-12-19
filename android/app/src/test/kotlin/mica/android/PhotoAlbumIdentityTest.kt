@@ -55,4 +55,14 @@ class PhotoAlbumIdentityTest {
         assertNull(album.restoreOpenPhoto(listOf("message", "0")))
         assertNull(album.restoreOpenPhoto(listOf("message", "invalid", "51")))
     }
+
+    @Test fun noninteractiveAlbumNeitherStoresNorRestoresAnOpenViewer() {
+        val album = key("message", listOf(Photo(51, ""), Photo(82, "")))
+        val activeSnapshot = album.saveOpenPhoto(1, interactive = true)
+        val inactiveSnapshot = album.saveOpenPhoto(1, interactive = false)
+
+        assertNull(album.restoreOpenPhoto(activeSnapshot, interactive = false))
+        assertNull(album.restoreOpenPhoto(inactiveSnapshot, interactive = true))
+        assertEquals(1, album.restoreOpenPhoto(activeSnapshot, interactive = true))
+    }
 }

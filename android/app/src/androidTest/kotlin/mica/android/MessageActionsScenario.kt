@@ -195,6 +195,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     waitAbsent("MICA_TEST_D original")
                     report("delete confirmation and rejection of stale original event")
                     verifyRemovedSelectionDoesNotConsumeBack(opened)
+                    verifyFailedPhotoTapSelectsMessage()
                     completed = true
                 }
             }
@@ -564,6 +565,50 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         report("deleting a selected message does not consume Back")
     }
 
+    private fun verifyFailedPhotoTapSelectsMessage() {
+        wire.selectionPhoto = true
+        click("Избранное")
+        waitFor(photoSelectionAnchor)
+        val retry = "Повторить загрузку"
+        val failed = "Не удалось загрузить фото"
+        fun AccessibilityNodeInfo.hasLabel(label: String) = label in text?.toString().orEmpty() ||
+            label in contentDescription?.toString().orEmpty() || actionList.any { it.label?.toString() == label }
+        waitUntil("offline photo reaches the real retry state") {
+            nodes().any { it.hasLabel(retry) }
+        }
+        longPress(photoSelectionAnchor)
+        click("Выбрать")
+        waitFor("1")
+        waitAbsent("Действия с сообщением")
+        test.waitForIdleSync()
+
+        var target: AccessibilityNodeInfo? = null
+        waitUntil("failed photo tile remains visible in selection mode") {
+            val visible = nodes()
+            target = visible.firstOrNull { it.text?.toString() == retry || it.text?.toString() == failed }
+                ?: visible.firstOrNull { it.hasLabel(retry) || it.hasLabel(failed) }
+                ?: visible.firstOrNull { it.hasLabel("Фотография") }
+            target != null
+        }
+        val tile = checkNotNull(target)
+        val rect = bounds(tile)
+        check(!rect.isEmpty)
+        // Compose may merge the placeholder into its full-width selection row. Aim inside
+        // the left-aligned incoming photo in that case, not in the empty half of a wide row.
+        val x = if (tile.className?.toString() == "android.widget.CheckBox") {
+            rect.left + minOf(rect.width() / 2, (120 * context.resources.displayMetrics.density).toInt())
+        } else rect.centerX()
+        // Accessibility click can climb to the row and miss the child pointer interceptor.
+        shell("input tap $x ${rect.centerY()}")
+        waitFor("2")
+        click("Закрыть")
+        waitFor("Меню переписки")
+        waitUntil("photo retry returns after leaving selection") {
+            nodes().any { it.hasLabel(retry) }
+        }
+        report("physical tap on failed photo selects the message instead of retrying")
+    }
+
     private fun report(message: String) {
         test.sendStatus(0, Bundle().apply { putString("stream", "\nPASS $message\n") })
     }
@@ -718,9 +763,11 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
 private fun Value?.fields() = (this as? Value.Object)?.fields.orEmpty()
 
 private const val sampleCode = "  hello()\n\tworld()\n"
+private const val photoSelectionAnchor = "MICA_TEST_D photo selection anchor"
 
 private class ActionsWire : WireTransport {
     var workspace = false
+    @Volatile var selectionPhoto = false
     private fun sampleChats(): List<Value> {
         val samples = listOf(
             "Мария Лебедева" to "Уже отправила в общий чат.",
@@ -814,7 +861,14 @@ private class ActionsWire : WireTransport {
                     LocalContract.fields("firstName" to Value.Text("Лена"), "lastName" to Value.Text("Морозова"))))),
                 LocalContract.fields("id" to num(9), "name" to Value.Text("Кирилл Сергеев"))
             )))
-            49 -> if (workspace && payload["chatId"] == num(3)) LocalContract.fields("messages" to Value.Array(
+            49 -> if (selectionPhoto && payload["chatId"] == num(2)) LocalContract.fields("messages" to Value.Array(listOf(
+                msg(90, photoSelectionAnchor, 7, 2),
+                msg(91, "", 8, 2, "attaches" to Value.Array(listOf(LocalContract.fields(
+                    "_type" to Value.Text("PHOTO"), "photoId" to num(1), "width" to num(200), "height" to num(100),
+                    // The image loader rejects this host before DNS; no image/network stub is needed.
+                    "previewUrl" to Value.Text("https://fixture.invalid/mimp-photo-selection.png")
+                ))))
+            ))) else if (workspace && payload["chatId"] == num(3)) LocalContract.fields("messages" to Value.Array(
                 List(40) { msg(it + 1L, "Макет · версия ${it + 1}", if (it % 2 == 0) 8 else 9, 3) } + listOf(
                     msg(41,"Собрал новые экраны. Посмотрите, когда будет время.",9,3),
                     msg(42,"Могу проверить на небольшом телефоне.",8,3),

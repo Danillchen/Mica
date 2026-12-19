@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -35,18 +36,20 @@ internal fun ConversationAttachments(
     // A history refresh creates new Photo objects, even for an unchanged album.
     // Keep an open pager only for the same message and the same ordered set of IDs.
     val album = remember(messageId, photos) { photoAlbumIdentity(messageId, photos) { it.id } }
-    val openPhotoSaver = remember(album) {
+    val openPhotoSaver = remember(album, interactive) {
         listSaver<Int, String>(
-            save = { album.saveOpenPhoto(it) },
-            restore = { album.restoreOpenPhoto(it) }
+            save = { album.saveOpenPhoto(it, interactive) },
+            restore = { album.restoreOpenPhoto(it, interactive) }
         )
     }
-    var viewerIndex by rememberSaveable(album, stateSaver = openPhotoSaver) { mutableStateOf(-1) }
+    // Changing policy clears an open viewer; switching it back on does not reopen anything.
+    var viewerIndex by rememberSaveable(album, interactive, stateSaver = openPhotoSaver) { mutableStateOf(-1) }
+    var viewerOpening by rememberSaveable(album) { mutableLongStateOf(0L) }
 
     val selectedIndex = viewerIndex
-    if (selectedIndex in photos.indices) {
-        // The pager's own saveable state restores the page reached by swiping.
-        key(album) {
+    if (interactive && selectedIndex in photos.indices) {
+        // Restore a swipe after recreation, but never borrow the pager from an earlier opening.
+        key(album, viewerOpening) {
             PhotoViewer(
                 photos = photos,
                 initialIndex = selectedIndex,
@@ -62,11 +65,11 @@ internal fun ConversationAttachments(
         if (photos.isNotEmpty()) {
             PhotoAlbum(
                 photos = photos,
+                interactive = interactive,
                 onOpen = { photo ->
-
                     val index = photos.indexOf(photo)
-
-                    if (index >= 0) {
+                    if (interactive && index >= 0) {
+                        viewerOpening++
                         viewerIndex = index
                     }
                 }
@@ -123,6 +126,7 @@ internal fun ConversationAttachments(
 @Composable
 private fun PhotoAlbum(
     photos: List<ChatAttachment.Photo>,
+    interactive: Boolean,
     onOpen: (ChatAttachment.Photo) -> Unit
 ) {
     when (photos.size) {
@@ -131,6 +135,7 @@ private fun PhotoAlbum(
                 attachment = photos[0],
                 modifier = Modifier.fillMaxWidth(),
                 allowNetwork = true,
+                interactive = interactive,
                 onOpen = onOpen,
                 imageContentScale = ContentScale.Fit
             )
@@ -147,6 +152,7 @@ private fun PhotoAlbum(
                         attachment = photo,
                         modifier = Modifier.weight(1f),
                         allowNetwork = true,
+                        interactive = interactive,
                         onOpen = onOpen,
                         forcedAspectRatio = 1f,
                         imageContentScale = ContentScale.Crop
@@ -165,6 +171,7 @@ private fun PhotoAlbum(
                     attachment = photos[0],
                     modifier = Modifier.fillMaxWidth(),
                     allowNetwork = true,
+                    interactive = interactive,
                     onOpen = onOpen,
                     forcedAspectRatio = 1.45f,
                     imageContentScale = ContentScale.Crop
@@ -180,6 +187,7 @@ private fun PhotoAlbum(
                             attachment = photo,
                             modifier = Modifier.weight(1f),
                             allowNetwork = true,
+                            interactive = interactive,
                             onOpen = onOpen,
                             forcedAspectRatio = 1f,
                             imageContentScale = ContentScale.Crop
@@ -206,6 +214,7 @@ private fun PhotoAlbum(
                                 attachment = photo,
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
+                                interactive = interactive,
                                 onOpen = onOpen,
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop
@@ -233,6 +242,7 @@ private fun PhotoAlbum(
                                 attachment = photo,
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
+                                interactive = interactive,
                                 onOpen = onOpen,
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop

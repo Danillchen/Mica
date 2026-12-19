@@ -744,6 +744,7 @@ internal fun ConversationScreen(
                                                 state.chat.id, message.id, message.removed
                                             ) == true,
                                             selectionMode = selected.isNotEmpty(),
+                                            attachmentActionsEnabled = screenActive && selected.isEmpty(),
                                             onSelect = { toggleSelected(message.id) },
                                             onMenu = if (screenActive && !message.removed) {{
                                                 val show = menuId != message.id
@@ -1125,6 +1126,7 @@ private fun ConversationBubble(
     bottomOfRun: Boolean,
     sourceName: String?,
     selectionMode: Boolean,
+    attachmentActionsEnabled: Boolean,
     onSelect: () -> Unit,
     onMenu: (() -> Unit)?,
     onSwipeReply: (() -> Unit)?,
@@ -1268,7 +1270,7 @@ private fun ConversationBubble(
 
                 Box {
                     ConversationAttachments(
-                        player = player, messageId = message.id, interactive = !selectionMode,
+                        player = player, messageId = message.id, interactive = attachmentActionsEnabled,
                         attachments = message.attachments,
                         fileTransfers = fileTransfers,
                         onFileAction = onFileAction

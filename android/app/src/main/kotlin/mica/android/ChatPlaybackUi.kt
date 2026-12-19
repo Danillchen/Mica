@@ -60,14 +60,13 @@ internal fun mediaTime(millis: Int): String {
 }
 
 @Composable
-private fun PlayControl(player: ConversationPlayer, selected: Boolean, label: String, click: () -> Unit) {
+private fun PlayControl(
+    player: ConversationPlayer, selected: Boolean, label: String, interactive: Boolean = true, click: () -> Unit
+) {
     val waiting = selected && player.loading
     val playing = selected && player.playing
-    Control(when {
-        waiting -> "Отменить загрузку"
-        playing -> "Пауза"
-        else -> label
-    }, click, Modifier.background(Palette.panel, Metrics.pill), shape = Metrics.pill) {
+    val surface = Modifier.background(Palette.panel, Metrics.pill)
+    val symbol: @Composable BoxScope.() -> Unit = {
         if (waiting) LineIcon(Symbol.Close, 18.dp)
         else Canvas(Modifier.size(18.dp)) {
             val w = size.width
@@ -81,6 +80,16 @@ private fun PlayControl(player: ConversationPlayer, selected: Boolean, label: St
                 drawPath(path, Palette.ink)
             }
         }
+    }
+    if (interactive) {
+        Control(when {
+            waiting -> "Отменить загрузку"
+            playing -> "Пауза"
+            else -> label
+        }, click, surface, shape = Metrics.pill, content = symbol)
+    } else {
+        // Leave the playback indicator visible but give the whole tile's tap to the message row.
+        Box(surface.defaultMinSize(Metrics.touch, Metrics.touch), contentAlignment = Alignment.Center, content = symbol)
     }
 }
 
@@ -99,8 +108,10 @@ internal fun voiceLevels(wave: ByteArray, count: Int): FloatArray {
 }
 
 @Composable
-private fun SeekBar(player: ConversationPlayer, active: Boolean, modifier: Modifier, wave: ByteArray? = null) {
-    val enabled = active && !player.loading && player.error == null
+private fun SeekBar(
+    player: ConversationPlayer, active: Boolean, modifier: Modifier, wave: ByteArray? = null, interactive: Boolean = true
+) {
+    val enabled = interactive && active && !player.loading && player.error == null
     val ratio = if (!active) 0f else if (player.loading) player.percent.coerceAtLeast(0) / 100f
         else player.position.toFloat() / player.duration.coerceAtLeast(1)
     var dragging by remember(player, enabled) { mutableStateOf<Float?>(null) }
@@ -147,11 +158,12 @@ internal fun MediaTile(item: ChatAttachment, id: String, player: ConversationPla
         val thumb = item.thumbnail
         var picture by remember(thumb) { mutableStateOf(thumb?.let(AttachmentImageLoader::cached)) }
         if (thumb != null && picture == null) LaunchedEffect(thumb) { picture = AttachmentImageLoader.load(thumb) }
+        val tap = if (enabled) Modifier.clickable(onClick = action) else Modifier
         Box(Modifier.fillMaxWidth().aspectRatio(videoAspect(item).coerceIn(.9f, 2.2f))
-            .clip(Metrics.compact).background(Palette.canvas).clickable(enabled = enabled, onClick = action),
+            .clip(Metrics.compact).background(Palette.canvas).then(tap),
             contentAlignment = Alignment.Center) {
             picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            PlayControl(player, false, "Воспроизвести видео", action)
+            PlayControl(player, false, "Воспроизвести видео", interactive = enabled, click = action)
             BasicText(mediaTime(item.durationMs()), Modifier.align(Alignment.BottomStart).padding(6.dp)
                 .background(Palette.scrim, Metrics.compact).padding(horizontal = 6.dp, vertical = 2.dp),
                 style = Type.metadata.copy(color = Palette.ink))
@@ -159,9 +171,11 @@ internal fun MediaTile(item: ChatAttachment, id: String, player: ConversationPla
     } else {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
-            PlayControl(player, active, "Воспроизвести голосовое", action)
+            PlayControl(player, active, "Воспроизвести голосовое", interactive = enabled, click = action)
             Column(Modifier.weight(1f)) {
-                SeekBar(player, active, Modifier.fillMaxWidth(), (item as? ChatAttachment.Audio)?.wave)
+                SeekBar(
+                    player, active, Modifier.fillMaxWidth(), (item as? ChatAttachment.Audio)?.wave, interactive = enabled
+                )
                 val status = when {
                     !active -> mediaTime(item.durationMs())
                     player.error != null -> "Повторить"
