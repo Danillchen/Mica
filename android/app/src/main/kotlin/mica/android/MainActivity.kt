@@ -476,6 +476,7 @@ class MainActivity : ComponentActivity() {
             val deletedMessagePreviews by model.deletedMessagePreviews.collectAsStateWithLifecycle()
             val pollSubmissions by model.pollSubmissions.collectAsStateWithLifecycle()
             val pollDrafts by model.pollDrafts.collectAsStateWithLifecycle()
+            val pendingReactions by model.pendingReactions.collectAsStateWithLifecycle()
 
             val outgoingAttachments by
                 model.outgoingAttachments
@@ -550,6 +551,7 @@ class MainActivity : ComponentActivity() {
                             val pollTarget = model.pollDraftTarget(active.chat.id)
                             val deliveryAccountId = screen.localAccountId
                             val deliveryInstance = model.deliveryConversationInstance
+                            val reactionScope = model.reactionScope(screen)
                             val composerScope = active.composerScope(deliveryInstance)
                             val replyTarget = active.reply?.let { ReplyTargetIntent(active.chat.id, it.id) }
                             val deleteScope = model.renderedDeleteScope(active, deliveryAccountId, screen.sessionEpoch)
@@ -645,7 +647,13 @@ class MainActivity : ComponentActivity() {
                                 onDeleteMessages = model::deleteMessages,
                                 onForwardMessages = model::forwardMessages,
                                 catalog = model.messageCatalog,
-                                onReact = model::react,
+                                pendingReactionIds = remember(pendingReactions, reactionScope, active.chat.id) {
+                                    pendingReactions.pendingReactionIds(reactionScope, active.chat.id)
+                                },
+                                onReact = { messageId, emoji ->
+                                    reactionScope != null &&
+                                        model.react(ReactionActionKey(reactionScope, active.chat.id, messageId), deliveryInstance, emoji)
+                                },
                                 onSendSticker = { sticker -> model.sendSticker(active.chat.id, deliveryInstance, replyTarget, sticker) },
                                 onMarks = { marks ->
                                     model.updateComposerMarks(composerScope, marks)

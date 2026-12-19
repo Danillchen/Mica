@@ -54,7 +54,8 @@ private data class MessageAction(val label: String, val icon: Symbol, val invoke
 internal fun MessageContextMenu(
     rights: MessageActionRights,
     reactions: mica.network.ReactionSummary,
-    onReact: ((String) -> Unit)?,
+    reactionPending: Boolean,
+    onReact: ((String) -> Boolean)?,
     onDetails: () -> Unit,
     onPin: (() -> Unit)?,
     onPack: (() -> Unit)?,
@@ -71,7 +72,12 @@ internal fun MessageContextMenu(
     onSelectText: (() -> Unit)? = null
 ) {
     ActionPanel("Действия с сообщением", onDismiss) {
-        if (onReact != null) ReactionPicker(reactions.mine) { onDismiss(); onReact(it) }
+        if (reactionPending || onReact != null) {
+            if (reactionPending) ReactionPendingHint()
+            ReactionPicker(reactions.mine, enabled = !reactionPending && onReact != null) {
+                if (!reactionPending && onReact?.invoke(it) == true) onDismiss()
+            }
+        }
         val actions = listOfNotNull(
             MessageAction("Ответить", Symbol.Reply, onReply).takeIf { rights.reply },
             MessageAction("Копировать", Symbol.Copy, onCopy).takeIf { rights.copy },

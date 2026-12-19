@@ -82,11 +82,31 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     check(wire.requests.any { it.opcode == 178 })
                     wire.emitReactions()
                     waitFor("🔥 2")
+                    wire.deferReactionRemoval = true
                     click("🔥 2")
-                    waitUntil("reaction removed") { wire.requests.any { it.opcode == 179 } }
+                    waitUntil("reaction removal admitted and awaiting synthetic acknowledgement") { wire.reactionRemovalPending }
+                    try {
+                        waitFor("🔥 2")
+                        longPress("MICA_TEST_D incoming")
+                        waitUntil("same-message reaction is disabled with the pending reason") {
+                            nodes().any { it.text?.toString()?.contains("Реакция отправляется…") == true } &&
+                                node("Реакция ❤️")?.isEnabled == false
+                        }
+                        waitUntil("reaction details remain available") { clickableNode("Кто отреагировал")?.isEnabled == true }
+                        click("Закрыть")
+                        longPress("MICA_TEST_D original")
+                        waitUntil("another message retains usable reaction controls") { clickableNode("Реакция ❤️")?.isEnabled == true }
+                        click("Закрыть")
+                    } finally {
+                        wire.releaseReactionRemoval()
+                    }
                     waitFor("🔥 1")
+                    longPress("MICA_TEST_D incoming")
+                    waitUntil("reaction control usable after acknowledgement") { clickableNode("Реакция ❤️")?.isEnabled == true }
+                    click("Закрыть")
+                    check(wire.requests.count { it.opcode == 178 } == 1 && wire.requests.count { it.opcode == 179 } == 1)
                     capture("reactions")
-                    report("reaction send, notification and removal")
+                    report("reaction send, notification and removal with scoped pending controls")
                     enter("Черновик")
                     click("Эмодзи и стикеры")
                     click("Стикеры")
@@ -907,6 +927,15 @@ private class ActionsWire : WireTransport {
         listener.binary(checkNotNull(delayedHistory))
         delayedHistory = null
     }
+    @Volatile var deferReactionRemoval = false
+    @Volatile private var delayedReactionRemoval: ByteArray? = null
+    val reactionRemovalPending: Boolean get() = delayedReactionRemoval != null
+    fun releaseReactionRemoval() {
+        deferReactionRemoval = false
+        val response = checkNotNull(delayedReactionRemoval)
+        delayedReactionRemoval = null
+        listener.binary(response)
+    }
     val requests = CopyOnWriteArrayList<Packet>()
     private lateinit var listener: TransportListener
     private var nextId = 20L
@@ -1003,8 +1032,11 @@ private class ActionsWire : WireTransport {
             else -> LocalContract.fields()
         }
         val response = PacketCodec.encode(packet.copy(command = 1, body = body))
-        if (deferGroupHistory && packet.opcode == 49 && payload["chatId"] == num(3)) delayedHistory = response
-        else listener.binary(response)
+        when {
+            deferGroupHistory && packet.opcode == 49 && payload["chatId"] == num(3) -> delayedHistory = response
+            deferReactionRemoval && packet.opcode == 179 -> delayedReactionRemoval = response
+            else -> listener.binary(response)
+        }
         return CompletableFuture.completedFuture(Unit)
     }
     fun emitReactions() {

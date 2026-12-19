@@ -100,7 +100,8 @@ internal fun ConversationScreen(
     onDeleteMessages: (ConfirmedConversationDelete) -> Unit,
     onForwardMessages: (List<ConversationMessage>, Chat) -> Unit,
     catalog: MessageCatalog,
-    onReact: (ConversationMessage, String) -> Unit,
+    pendingReactionIds: Set<String>,
+    onReact: (String, String) -> Boolean,
     onSendSticker: (Sticker) -> Unit,
     onMarks: (List<TextMark>) -> Unit,
     onPin: (MessagePinIntent, Boolean) -> Unit,
@@ -812,6 +813,7 @@ internal fun ConversationScreen(
                                         day != remember(previous?.time, zone) { messageDay(previous?.time, zone) }
                                     val above = remember(previous, message, group, zone) { sameMessageRun(previous, message, group, zone) }
                                     val below = remember(next, message, group, zone) { sameMessageRun(message, next, group, zone) }
+                                    val reactionPending = screenActive && message.id in pendingReactionIds
                                     Column(Modifier.fillMaxWidth()) {
                                         if (firstOfDay && day != null) ConversationDateSeparator(day, calendar)
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
@@ -831,8 +833,9 @@ internal fun ConversationScreen(
                                             sourceName = message.link?.senderId?.toString()?.let { id ->
                                                 state.chat.members[id]?.takeIf(String::isNotBlank) ?: profiles[id]?.name
                                             },
+                                            reactionPending = reactionPending,
                                             onReact = if (canReact && selected.isEmpty() && !message.removed)
-                                                { emoji -> onReact(message, emoji) } else null,
+                                                { emoji -> onReact(message.id, emoji) } else null,
                                             onDetails = { clearActions(); details = message },
                                             selected = !message.removed &&
                                                 (message.id in selection.visibleIds || menuMessage?.id == message.id),
@@ -948,7 +951,8 @@ internal fun ConversationScreen(
                 val messageIsPinned = pinId == message.id
                 MessageContextMenu(
                     rights, reactions = message.extras.reactions,
-                    onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
+                    reactionPending = screenActive && message.id in pendingReactionIds,
+                    onReact = if (canReact) { emoji -> onReact(message.id, emoji) } else null,
                     onDetails = { details = message },
                     pinned = messageIsPinned,
                     onPin = if (canReact) {{
@@ -1246,6 +1250,7 @@ private fun ConversationBubble(
     chat: Chat,
     zone: ZoneId,
     catalog: MessageCatalog,
+    reactionPending: Boolean,
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
     selected: Boolean,
@@ -1338,7 +1343,7 @@ private fun ConversationBubble(
             onMenu != null -> Modifier.combinedClickable(
                 interactionSource = null, indication = null,
                 onClick = onMenu, onLongClickLabel = "Действия с сообщением", onLongClick = onMenu,
-                onDoubleClick = onReact?.let { react -> { react("👍") } }
+                onDoubleClick = onReact?.takeUnless { reactionPending }?.let { react -> { react("👍") } }
             )
             else -> Modifier
         }
@@ -1472,7 +1477,9 @@ private fun ConversationBubble(
                 )
             }
 
-            if (!message.removed && !selectionMode && message.extras.reactions.counts.isNotEmpty()) ReactionBar(message.extras.reactions, onReact, onDetails)
+            if (!message.removed && !selectionMode) {
+                ReactionBar(message.extras.reactions, reactionPending, onReact, onDetails)
+            }
             if (!inlineTime && !voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.End).padding(top = 2.dp))
         }
     }

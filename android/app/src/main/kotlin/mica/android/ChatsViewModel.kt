@@ -1918,6 +1918,15 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     val messageCatalog = repository.catalog
     private val draftMarks = mutableMapOf<String, List<TextMark>>()
     private val reactionUpdates = linkedMapOf<Pair<String, String>, ReactionSummary>()
+    private val pendingReactionsFlow = MutableStateFlow<Set<ReactionActionKey>>(emptySet())
+    val pendingReactions = pendingReactionsFlow.asStateFlow()
+    @Volatile private var reactionResetGeneration = 0L
+
+    fun reactionScope(screen: ChatScreen): ReactionActionScope? =
+        if (screen.hasSnapshot && screen.connection != Connection.AuthorizationRequired) {
+            ReactionActionScope(screen.localAccountId, screen.sessionEpoch, reactionResetGeneration)
+        } else null
+
     private val drafts = mutableMapOf<String, String>()
     private val sendingChats = mutableSetOf<String>()
 
@@ -2087,18 +2096,44 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun react(message: ConversationMessage, emoji: String) {
-        val opened = conversationFlow.value ?: return
+    // True means admitted to the existing single in-flight action, not acknowledged.
+    fun react(target: ReactionActionKey, conversationInstance: Long, emoji: String): Boolean {
+        val screen = state.value
+        val opened = conversationFlow.value ?: return false
         val chat = opened.chat
-        val current = opened.messages.find { it.id == message.id && !it.removed } ?: return
-        if (!chat.canWriteMessages() || opened.status != ConversationStatus.Ready) return
-        val id = current.id.toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return
-        val chatId = chat.id.toBigIntegerOrNull() ?: return
+        if (reactionScope(screen) != target.scope || screen.connection != Connection.Ready ||
+            conversationGeneration != conversationInstance || chat.id != target.chatId ||
+            !chat.canWriteMessages() || opened.status != ConversationStatus.Ready) return false
+        val current = opened.messages.find { it.id == target.messageId && !it.removed } ?: return false
+        val id = current.id.toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return false
+        val chatId = chat.id.toBigIntegerOrNull() ?: return false
         val next = emoji.takeUnless { it == current.extras.reactions.mine }
         val opcode = if (next == null) MessageFeatures.REMOVE else MessageFeatures.REACT
         val request = MessageFeatures.reactionBody(chatId, id, next)
-        operate("reaction:${chat.id}:$id") {
-            val (result, body) = repository.mutateMessage(chat, opcode, request)
+        fun stillRelevant(requireReady: Boolean = false): Boolean {
+            fun currentScope(): ReactionActionScope? {
+                val latest = state.value
+                return if (!requireReady || latest.connection == Connection.Ready) reactionScope(latest) else null
+            }
+            if (currentScope() != target.scope) return false
+            val knownRemoved = repository.hasObservedRemoval(target.chatId, target.messageId) ||
+                conversationFlow.value?.takeIf { it.chat.id == target.chatId }
+                    ?.messages?.any { it.id == target.messageId && it.removed } == true
+            // Read the latest scope again after the tombstone check, which can run on the I/O thread.
+            return target.scope.allows(currentScope(), knownRemoved)
+        }
+        if (!stillRelevant(requireReady = true)) return false
+        return operate(target.operationKey, canNotify = {
+            conversationGeneration == conversationInstance && stillRelevant()
+        }, onBusyChange = { busy ->
+            pendingReactionsFlow.update { if (busy) it + target else it - target }
+        }) {
+            val dispatched = AtomicBoolean(false)
+            val (result, body) = repository.mutateMessageGuarded(
+                chat, opcode, request, onDispatch = { dispatched.set(true) },
+                dispatchAllowed = { stillRelevant(requireReady = true) }
+            )
+            if (!dispatched.get() || !stillRelevant()) return@operate null
             if (result == SendState.ACCEPTED) {
                 val info = (body as? Value.Object)?.fields?.get("reactionInfo") ?: body
                 val previous = reactionUpdates[chat.id to current.id] ?: current.extras.reactions
@@ -2956,12 +2991,18 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         android.widget.Toast.makeText(getApplication<Application>(), message, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    private fun operate(key: String, canNotify: () -> Boolean = { true }, operation: suspend () -> SendState?) {
+    private fun operate(
+        key: String,
+        canNotify: () -> Boolean = { true },
+        onBusyChange: (Boolean) -> Unit = {},
+        operation: suspend () -> SendState?
+    ): Boolean {
         if (key in uncertainOperations) {
             if (canNotify()) actionNotice("Операция уже могла выполниться. Проверьте историю.")
-            return
+            return false
         }
-        if (!busyMessageOperations.add(key)) return
+        if (!busyMessageOperations.add(key)) return false
+        onBusyChange(true)
         viewModelScope.launch {
             try {
                 when (operation()) {
@@ -2974,8 +3015,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 }
             } finally {
                 busyMessageOperations.remove(key)
+                onBusyChange(false)
             }
         }
+        return true
     }
 
     private fun editMessage(scope: ConversationComposerScope, opened: ConversationState) {
@@ -3802,6 +3845,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun retry() = launchSupervisor(retry = true)
 
     fun reset() {
+        reactionResetGeneration++
         deleteAccountLifetime++
         val downloads = fileDownloadJobs.values.toList()
         downloads.forEach { it.cancel() }
