@@ -331,8 +331,7 @@ private fun PollCardContent(chat: Chat, messageId: String, initial: ChatPoll, ca
         Box(Modifier.fillMaxWidth().padding(top = 6.dp).clip(Metrics.shape)
             .background(Palette.control).semantics { this.selected = chosen }
             .clickable(enabled = open) {
-                val next = if (chosen) selected - option.id else setOf(option.id)
-                pending = if (next == confirmed) null else PendingPollVote(confirmed, next)
+                pending = choosePollAnswer(confirmed, option.id)
             }) {
             if (share > 0f) Box(Modifier.matchParentSize()) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(Palette.line))
