@@ -106,21 +106,42 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     waitAbsent("Ответ • Вы")
                     report("context actions, reply mode and acknowledged reply")
 
-                    enter("MICA_TEST_D saved draft")
+                    val savedDraft = "MICA_TEST_D saved draft"
+                    val cursor = 8
+                    enter(savedDraft)
+                    waitUntil("normal draft entered") {
+                        nodes().any { it.isEditable && it.text?.toString() == savedDraft }
+                    }
+                    val draftField = nodes().first { it.isEditable && it.text?.toString() == savedDraft }
+                    check(draftField.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor)
+                    }))
+                    fun waitForDraftCursor(step: String) = waitUntil(step) {
+                        nodes().any {
+                            it.isEditable && it.text?.toString() == savedDraft &&
+                                it.textSelectionStart == cursor && it.textSelectionEnd == cursor
+                        }
+                    }
+                    waitForDraftCursor("normal draft cursor set")
                     longPress("MICA_TEST_D original")
                     click("Изменить")
                     waitFor("Редактирование")
                     capture("edit")
+                    enter("discard this edit")
                     click("Отмена")
-                    waitUntil("saved draft") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
+                    waitForDraftCursor("draft and cursor restored after canceled edit")
                     longPress("MICA_TEST_D original")
                     click("Изменить")
+                    waitUntil("canceled edit text is not restored") {
+                        nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D original" }
+                    }
                     enter("MICA_TEST_D edited")
                     click("Отправить сообщение")
                     waitFor("MICA_TEST_D edited")
                     waitUntil("edit mark") { nodes().any { it.text?.toString()?.startsWith("изменено") == true } }
-                    waitUntil("draft restored after edit") { nodes().any { it.isEditable && it.text?.toString() == "MICA_TEST_D saved draft" } }
-                    report("edit mode, cancel, preserved draft and acknowledged edit")
+                    waitForDraftCursor("draft and cursor restored after completed edit")
+                    report("edit mode, cancel, preserved draft and cursor, and acknowledged edit")
 
                     longPress("MICA_TEST_D edited")
                     click("Выбрать")

@@ -115,7 +115,26 @@ internal fun ConversationScreen(
     LaunchedEffect(player, state.messages) { player.reconcile(state.messages) }
     VideoOverlay(player)
     val draftKey = state.chat.id to state.editing?.id
-    val input = remember(draftKey) { mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length))) }
+    // The edit field must not replace the ordinary draft's live cursor or selection.
+    val draftInput = rememberSaveable(state.chat.id, stateSaver = TextFieldValue.Saver) {
+        val draft = if (state.editing == null) state.draft else ""
+        mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+    }
+    val editInput = state.editing?.id?.let { messageId ->
+        key(state.chat.id, messageId) {
+            rememberSaveable(stateSaver = TextFieldValue.Saver) {
+                mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length)))
+            }
+        }
+    }
+    if (editInput != null) {
+        SideEffect {
+            // The previous IME composing session is over, but its final text and selection still matter.
+            val saved = draftInput.value
+            if (saved.composition != null) draftInput.value = saved.copy(composition = null)
+        }
+    }
+    val input = editInput ?: draftInput
     val selected = remember(state.messages, selectedIds) {
         if (selectedIds.isEmpty()) emptyList() else state.messages.filter { it.id in selectedIds && !it.removed }
     }
