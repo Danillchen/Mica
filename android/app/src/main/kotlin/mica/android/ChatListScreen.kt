@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
@@ -278,6 +279,9 @@ private fun ChatRow(
     val x = animateFloatAsState(swipe, tween(if (touching) 0 else Motion.quick), label = "Return")
     val revealed by remember { derivedStateOf { touching || x.value != 0f } }
     val latestToggle by rememberUpdatedState(togglePin)
+    val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val revealWidth = with(LocalDensity.current) { 88.dp.toPx() }
+    val swipeReveal = remember(revealWidth, rightToLeft) { ChatSwipeReveal(revealWidth, rightToLeft) }
     val pinLabel = if (chat.pinned) "Открепить" else "Закрепить"
     Box(modifier.fillMaxWidth().height(Metrics.chatHeight).zIndex(if (dragging) 2f else 0f)
         .then(if (dragging) Modifier.graphicsLayer { translationY = offset() } else Modifier)
@@ -289,24 +293,24 @@ private fun ChatRow(
             }
         }
         Row(Modifier.fillMaxSize().drawWithContent {
-            val delta = if (touching) swipe else x.value
+            val delta = swipeReveal.shift(if (touching) swipe else x.value)
             if (delta == 0f) drawContent() else clipRect {
                 translate(left = delta) { this@drawWithContent.drawContent() }
             }
         }.background(background)
-            .pointerInput(chat.id, chat.pinned) {
-                val width = 88.dp.toPx()
+            .pointerInput(chat.id, chat.pinned, swipeReveal) {
                 detectHorizontalDragGestures(
                     onDragStart = { touching = true },
                     onDragCancel = { touching = false; swipe = 0f },
                     onDragEnd = {
-                        val activate = swipe <= -width * .78f
+                        val activate = swipeReveal.shouldActivate(swipe)
                         touching = false
                         swipe = 0f
                         if (activate) latestToggle()
                     }) { c, delta ->
-                    swipe = (swipe + delta).coerceIn(-width, 0f)
-                    if (swipe < 0f) c.consume()
+                    val before = swipe
+                    swipe = swipeReveal.drag(before, delta)
+                    if (before != swipe || swipe > 0f) c.consume()
                 }
             }.semantics {
                 contentDescription = chat.title
