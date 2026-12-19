@@ -70,6 +70,7 @@ internal fun ConversationScreen(
     onMessageViewed: (String, String) -> Unit,
     onFileDownload: (String, ChatAttachment.File) -> Unit,
     ghostMode: Boolean,
+    deletedMessagePreviews: Map<String, String>,
     screenActive: Boolean,
     onAcknowledgeUnconfirmed: () -> Unit,
     galleryAccess: GalleryAccess,
@@ -649,6 +650,9 @@ internal fun ConversationScreen(
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
                                             message = message, chat = state.chat, catalog = catalog, player = player,
+                                            deletedPreview = deletedMessagePreviews[message.id].takeIf {
+                                                message.removed && !message.outgoing
+                                            },
                                             zone = zone,
                                             joinedAbove = above, joinedBelow = below,
                                             author = if (group && !message.outgoing)
@@ -1017,6 +1021,7 @@ internal fun ConversationScreen(
 private fun ConversationBubble(
     player: ConversationPlayer,
     message: ConversationMessage,
+    deletedPreview: String?,
     chat: Chat,
     zone: ZoneId,
     catalog: MessageCatalog,
@@ -1185,7 +1190,16 @@ private fun ConversationBubble(
                 }
             }
 
+            if (message.removed && deletedPreview != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    LineIcon(Symbol.Delete, 15.dp, Palette.muted)
+                    BasicText("Сообщение удалено", style = Type.metadata)
+                }
+                BasicText(deletedPreview, style = uiStyle(color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp))
+            }
+
             val content = when {
+                message.removed && deletedPreview != null -> null
                 message.removed ->
                     "Сообщение удалено"
 

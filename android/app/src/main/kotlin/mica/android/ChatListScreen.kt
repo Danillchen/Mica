@@ -38,7 +38,8 @@ import kotlin.math.roundToInt
 @Composable
 internal fun ChatListScreen(
     screen: ChatScreen, reset: () -> Unit, openChat: (Chat) -> Unit,
-    ghostMode: Boolean, setGhost: (Boolean) -> Boolean
+    ghostMode: Boolean, setGhost: (Boolean) -> Boolean,
+    showDeletedMessages: Boolean, setShowDeletedMessages: (Boolean) -> Boolean
 ) {
     val context = LocalContext.current.applicationContext
     var query by rememberSaveable { mutableStateOf("") }
@@ -166,7 +167,7 @@ internal fun ChatListScreen(
     }
     Column(Modifier.fillMaxSize().background(Palette.canvas).safeDrawingPadding()) {
         if (settings) {
-            SettingsScreen(ghostMode, setGhost, reset) { settings = false }
+            SettingsScreen(ghostMode, setGhost, showDeletedMessages, setShowDeletedMessages, reset) { settings = false }
         } else {
             Row(Modifier.fillMaxWidth().background(Palette.panel).heightIn(min = Metrics.topBar)
                 .padding(start = if (selected == null) Metrics.edge else Metrics.small, end = Metrics.small),

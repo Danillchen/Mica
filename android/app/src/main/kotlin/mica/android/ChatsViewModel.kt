@@ -1541,6 +1541,43 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     val ghostMode = PrivacySettings.ghostMode
+    private val deletedViewPreferences = application.getSharedPreferences("mica-chat-display", Context.MODE_PRIVATE)
+    private val showDeletedMessagesFlow = MutableStateFlow(
+        deletedViewPreferences.getBoolean("show_deleted_messages", true)
+    )
+    val showDeletedMessages = showDeletedMessagesFlow.asStateFlow()
+    private val deletedPreviews = DeletedMessagePreview(initiallyEnabled = showDeletedMessagesFlow.value)
+    private val deletedMessagePreviewsFlow = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
+    val deletedMessagePreviews = deletedMessagePreviewsFlow.asStateFlow()
+    private val localDeletesInFlight = mutableMapOf<Pair<String, String>, Int>()
+
+    fun setShowDeletedMessages(enabled: Boolean): Boolean {
+        if (!deletedViewPreferences.edit().putBoolean("show_deleted_messages", enabled).commit()) return false
+        deletedPreviews.setEnabled(enabled)
+        deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
+        showDeletedMessagesFlow.value = enabled
+        return true
+    }
+
+    private fun captureDeletedPreview(
+        chatId: String,
+        messageId: String,
+        previous: ConversationMessage?,
+        locallyDeleted: Boolean = false,
+        publish: Boolean = true
+    ): String? {
+        val result = if (locallyDeleted || (chatId to messageId) in localDeletesInFlight) {
+            deletedPreviews.discard(chatId, messageId)
+            null
+        } else {
+            if (previous != null && !previous.removed && !previous.partial) {
+                deletedPreviews.observeLive(chatId, messageId, !previous.outgoing, previous.text)
+            }
+            deletedPreviews.observeRemoval(chatId, messageId)
+        }
+        if (publish) deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
+        return result
+    }
 
     fun setGhostMode(enabled: Boolean): Boolean {
         val saved = PrivacySettings.setGhostMode(
@@ -1871,10 +1908,25 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    private fun applyConversationEvent(
-        event: ConversationEvent
-    ) {
-        rememberConversationEvent(event)
+    private fun applyConversationEvent(event: ConversationEvent, locallyDeleted: Boolean = false) {
+        val key = event.chatId to event.message.id
+        val previous = conversationFlow.value?.takeIf { it.chat.id == event.chatId }
+            ?.messages?.firstOrNull { it.id == event.message.id }
+            ?: recentConversationEvents[key]
+            ?: if (event.message.removed) previews.get(event.chatId).firstOrNull { it.id == event.message.id } else null
+        val remembered = if (event.message.removed) {
+            val retained = captureDeletedPreview(event.chatId, event.message.id, previous, locallyDeleted)
+            // The rolling conversation cache keeps only the ordinary tombstone, never its original text.
+            if (retained != null && previous != null && !previous.removed && !previous.partial)
+                event.copy(message = ConversationMerge.reconcile(previous, event.message)) else event
+        } else {
+            val row = ConversationMerge.reconcile(previous, event.message)
+            if (!row.removed && !row.partial) {
+                deletedPreviews.observeLive(event.chatId, row.id, !row.outgoing, row.text)
+            }
+            event
+        }
+        rememberConversationEvent(remembered)
         if (event.message.removed || event.message.edited && !event.message.preservesText) {
             val pin = state.value.chats.find { it.id == event.chatId }?.pinnedMessage
             if (pin?.id == event.message.id) {
@@ -1916,7 +1968,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         )
 
         conversationFlow.value = opened.copy(
-            messages = merged
+            messages = merged,
+            reply = opened.reply?.takeUnless { event.message.removed && it.id == event.message.id }
         )
 
         NetDiagnostics.write(
@@ -1930,16 +1983,26 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     ): List<ConversationMessage> {
         val chatId = conversationFlow.value?.chat?.id
         val combined = ConversationMerge.merge(current, incoming)
+        val oldRows = if (chatId != null && combined.any { it.removed || messageMutations[chatId to it.id]?.removed == true }) {
+            current.associateBy { it.id }
+        } else emptyMap()
         if (messageMutations.isEmpty() && reactionUpdates.isEmpty() && combined.none { it.partial && it.removed }) {
             return combined
         }
-        return combined.mapNotNull { message ->
+        var sawRemoval = false
+        val mergedRows = combined.mapNotNull { message ->
             val mutation = chatId?.let { messageMutations[it to message.id] }
             val merged = if (mutation == null) message else ConversationMerge.reconcile(message, mutation)
+            if (merged.removed && chatId != null) {
+                captureDeletedPreview(chatId, merged.id, oldRows[merged.id], publish = false)
+                sawRemoval = true
+            }
             if (merged.removed && merged.partial) return@mapNotNull null
             val reactions = chatId?.let { reactionUpdates[it to message.id] }
             if (reactions == null || merged.removed) merged else merged.copy(extras = merged.extras.copy(reactions = reactions))
         }
+        if (sawRemoval) deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
+        return mergedRows
     }
 
     private fun flushPendingLiveMessages() {
@@ -2633,22 +2696,31 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }) return
         val ids = selected.map { it.id.toBigIntegerOrNull() ?: return }
         operate("delete:${chat.id}:${ids.joinToString(",")}") {
-            val (result) = repository.mutateMessage(
-                chat, ChatMessageActions.DELETE, ChatMessageActions.deleteBody(chatId, ids, !forEveryone)
-            )
-            if (result == SendState.ACCEPTED) {
-                selected.forEach {
-                    val event = ConversationEvent(chat.id, ConversationEvents.removed(it.id))
-                    applyConversationEvent(event)
-                    repository.updateActionPreview(event)
+            val localKeys = selected.map { chat.id to it.id }
+            localKeys.forEach { key -> localDeletesInFlight[key] = (localDeletesInFlight[key] ?: 0) + 1 }
+            try {
+                val (result) = repository.mutateMessage(
+                    chat, ChatMessageActions.DELETE, ChatMessageActions.deleteBody(chatId, ids, !forEveryone)
+                )
+                if (result == SendState.ACCEPTED) {
+                    selected.forEach {
+                        val event = ConversationEvent(chat.id, ConversationEvents.removed(it.id))
+                        applyConversationEvent(event, locallyDeleted = true)
+                        repository.updateActionPreview(event)
+                    }
+                    val current = conversationFlow.value
+                    if (current?.chat?.id == chat.id &&
+                        (selected.any { it.id == current.editing?.id } || selected.any { it.id == current.reply?.id })) {
+                        cancelMessageMode()
+                    }
                 }
-                val current = conversationFlow.value
-                if (current?.chat?.id == chat.id &&
-                    (selected.any { it.id == current.editing?.id } || selected.any { it.id == current.reply?.id })) {
-                    cancelMessageMode()
+                result
+            } finally {
+                localKeys.forEach { key ->
+                    val remaining = (localDeletesInFlight[key] ?: 1) - 1
+                    if (remaining <= 0) localDeletesInFlight.remove(key) else localDeletesInFlight[key] = remaining
                 }
             }
-            result
         }
     }
 
@@ -3236,6 +3308,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         previews.clear()
         messageCatalog.people.clear()
         recentConversationEvents.clear()
+        deletedPreviews.reset()
+        deletedMessagePreviewsFlow.value = emptyMap()
+        localDeletesInFlight.clear()
         messageMutations.clear()
         reactionUpdates.clear()
         draftMarks.clear()
@@ -3267,6 +3342,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     init {
         viewModelScope.launch {
             state.collect { screen ->
+                if (screen.connection == Connection.AuthorizationRequired) {
+                    deletedPreviews.reset()
+                    deletedMessagePreviewsFlow.value = emptyMap()
+                }
                 if (screen.connection != Connection.Ready) {
                     cancelPendingRead()
                 } else if (observedEpoch != screen.sessionEpoch) {

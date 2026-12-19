@@ -3,6 +3,7 @@ package mica.android
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -25,7 +26,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun SettingsScreen(ghost: Boolean, setGhost: (Boolean) -> Boolean, reset: () -> Unit, back: () -> Unit) {
+internal fun SettingsScreen(
+    ghost: Boolean,
+    setGhost: (Boolean) -> Boolean,
+    showDeletedMessages: Boolean,
+    setShowDeletedMessages: (Boolean) -> Boolean,
+    reset: () -> Unit,
+    back: () -> Unit
+) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var cacheSize by remember { mutableStateOf<String?>(null) }
@@ -58,6 +66,33 @@ internal fun SettingsScreen(ghost: Boolean, setGhost: (Boolean) -> Boolean, rese
             }
         }
         BasicText("Когда отчёты выключены, Mimp не отправляет отметку о прочтении при просмотре сообщений.", style = Type.secondary)
+        DividerLine()
+        BasicText("Переписка", style = Type.metadata)
+        val deletedLabel = "Показывать удалённые сообщения"
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(Metrics.shape)
+                .semantics {
+                    contentDescription = deletedLabel
+                    stateDescription = if (showDeletedMessages) "Включено" else "Выключено"
+                }
+                .toggleable(value = showDeletedMessages, role = Role.Switch) { enabled ->
+                    notice = if (setShowDeletedMessages(enabled)) null else "Настройку не удалось сохранить."
+                },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicText(deletedLabel, Modifier.weight(1f).clearAndSetSemantics {}, style = Type.label)
+            StatusDot(if (showDeletedMessages) Palette.active else Palette.disabled)
+            Spacer(Modifier.width(Metrics.gap))
+            BasicText(
+                if (showDeletedMessages) "Вкл" else "Выкл",
+                Modifier.clearAndSetSemantics {},
+                style = Type.label
+            )
+        }
+        BasicText(
+            "Ранее полученный текст удалённых входящих сообщений остаётся со значком корзины до закрытия приложения. Вложения не сохраняются.",
+            style = Type.secondary
+        )
         DividerLine()
         Row(verticalAlignment = Alignment.CenterVertically) {
             BasicText("Кеш приложения", Modifier.weight(1f), style = Type.label)

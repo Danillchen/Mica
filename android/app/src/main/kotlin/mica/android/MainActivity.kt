@@ -526,6 +526,8 @@ class MainActivity : ComponentActivity() {
             val mediaAccessRevision by galleryAccessRevision.collectAsStateWithLifecycle()
             val uploadProgress by model.uploadProgress.collectAsStateWithLifecycle()
             val ghostMode by model.ghostMode.collectAsStateWithLifecycle()
+            val showDeletedMessages by model.showDeletedMessages.collectAsStateWithLifecycle()
+            val deletedMessagePreviews by model.deletedMessagePreviews.collectAsStateWithLifecycle()
             val pollSubmissions by model.pollSubmissions.collectAsStateWithLifecycle()
 
             val outgoingAttachments by
@@ -622,6 +624,12 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 ghostMode = ghostMode,
+                                deletedMessagePreviews = remember(showDeletedMessages, deletedMessagePreviews, active.chat.id) {
+                                    if (!showDeletedMessages) emptyMap()
+                                    else deletedMessagePreviews.entries.mapNotNull { (key, text) ->
+                                        key.second.takeIf { key.first == active.chat.id }?.let { it to text }
+                                    }.toMap()
+                                },
                                 screenActive =
                                     opened?.chat?.id == active.chat.id,
                                 onAcknowledgeUnconfirmed =
@@ -694,7 +702,8 @@ class MainActivity : ComponentActivity() {
                             ChatListScreen(
                                 screen,
                                 model::reset,
-                                model::openChat, ghostMode, model::setGhostMode
+                                model::openChat, ghostMode, model::setGhostMode,
+                                showDeletedMessages, model::setShowDeletedMessages
                             )
                         }
                     }
