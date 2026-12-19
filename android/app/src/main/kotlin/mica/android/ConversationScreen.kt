@@ -1539,10 +1539,15 @@ private fun MessageComposer(
             )
 
         }
-        if (!sending) IconControl(if (picker) Symbol.Close else Symbol.Smile, "Эмодзи и стикеры") {
-            // Give the picker room without finishing the editor's current selection.
-            keyboard?.hide()
-            picker = !picker
+        if (!sending) {
+            if (picker) {
+                // The picker header owns Close; keep the draft and Send from shifting.
+                Spacer(Modifier.size(Metrics.touch))
+            } else IconControl(Symbol.Smile, "Эмодзи и стикеры") {
+                // Give the picker room without finishing the editor's current selection.
+                keyboard?.hide()
+                picker = true
+            }
         }
         if (canRecord) VoiceMic(start) else Box(
             modifier = Modifier

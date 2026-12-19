@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
@@ -70,6 +71,7 @@ internal fun StickerPicker(
     var favoriteError by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(initialPack == null) }
     var emojiFeedback by remember { mutableStateOf<String?>(null) }
+    var emojiFeedbackRevision by remember { mutableIntStateOf(0) }
     var selected by remember { mutableStateOf<StickerPack?>(null) }
     var packs by remember { mutableStateOf(emptyList<StickerPack>()) }
     var index by remember { mutableStateOf<StickerIndex?>(null) }
@@ -106,7 +108,7 @@ internal fun StickerPicker(
         emoji -> emojiScroll
         else -> stickerScroll
     }
-    LaunchedEffect(emojiFeedback, emoji) {
+    LaunchedEffect(emojiFeedbackRevision, emoji) {
         // On short screens, reveal feedback without disturbing the emoji grid's own position.
         if (emoji && emojiFeedback != null) emojiScroll.scrollTo(0)
     }
@@ -258,129 +260,165 @@ internal fun StickerPicker(
             StickerPickerBack.Dismiss -> dismiss()
         }
     }
-    val limit = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .53f
+    val windowHeightDp = LocalConfiguration.current.screenHeightDp
     DividerLine()
-    Column(Modifier.fillMaxWidth().heightIn(max = limit).background(Palette.panel)
-        .verticalScroll(panelScroll).padding(Metrics.gap).semantics { paneTitle = "Эмодзи и стикеры" },
-        verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
         val current = preview
-        if (current != null) {
-            StickerImage(current, Modifier.size(150.dp).align(Alignment.CenterHorizontally))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                MessageActionText("Назад", { preview = null })
-                MessageActionText("Отправить стикер", { send(current) }, enabled = sendEnabled)
-            }
+        val availableHeightDp = if (constraints.hasBoundedHeight) maxHeight.value.toInt() else windowHeightDp
+        val limit = if (emoji && current == null) {
+            emojiPickerHeightDp(windowHeightDp, availableHeightDp).dp
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                FeatureButton("Эмодзи", emoji) { emoji = true }
-                FeatureButton("Стикеры", !emoji) { emoji = false }
-                Spacer(Modifier.weight(1f))
+            windowHeightDp.dp * .53f
+        }
+        val emojiGridHeight = (limit - Metrics.touch - Metrics.gap * 3).coerceAtLeast(0.dp)
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = limit).background(Palette.panel)
+                .padding(Metrics.gap).semantics { paneTitle = "Эмодзи и стикеры" },
+            verticalArrangement = Arrangement.spacedBy(Metrics.gap)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (current != null) {
+                    Row(
+                        Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        IconControl(Symbol.Back, "Назад к стикерам", onClick = { preview = null })
+                        BasicText("Стикер", style = Type.label, maxLines = 1)
+                    }
+                } else {
+                    Row(
+                        Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        FeatureButton("Эмодзи", emoji) { emoji = true }
+                        FeatureButton("Стикеры", !emoji) { emoji = false }
+                    }
+                }
                 IconControl(Symbol.Close, "Закрыть панель", onClick = dismiss)
             }
-            if (emoji) {
-                emojiFeedback?.let { feedback ->
-                    BasicText(feedback, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-                        style = uiStyle(color = Palette.danger, fontSize = 13.sp))
-                }
-                LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = 320.dp), state = emojiGrid) {
-                    items(emojiGroups) { item ->
-                        Box(Modifier.size(46.dp).clickable(role = Role.Button) {
-                            emojiFeedback = when (insert(item)) {
-                                is ComposerEmojiInsertion.Applied -> null
-                                ComposerEmojiInsertion.TooLong -> "В черновике не осталось места для этого эмодзи. Сократите текст или выделите фрагмент для замены."
-                                ComposerEmojiInsertion.DraftUnavailable -> "Эмодзи не вставлен. Проверьте черновик и положение курсора."
+
+            // Keep the only close action visible while the warning, grid or preview body scrolls.
+            Column(
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(panelScroll),
+                verticalArrangement = Arrangement.spacedBy(Metrics.gap)
+            ) {
+                if (current != null) {
+                    StickerImage(current, Modifier.size(150.dp).align(Alignment.CenterHorizontally))
+                    MessageActionText(
+                        "Отправить стикер", { send(current) },
+                        modifier = Modifier.align(Alignment.End), enabled = sendEnabled
+                    )
+                } else if (emoji) {
+                    emojiFeedback?.let { feedback ->
+                        BasicText(feedback, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                            style = uiStyle(color = Palette.danger, fontSize = 13.sp))
+                    }
+                    LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = emojiGridHeight), state = emojiGrid) {
+                        items(emojiGroups) { item ->
+                            Box(Modifier.size(46.dp).clickable(role = Role.Button) {
+                                emojiFeedback = when (insert(item)) {
+                                    is ComposerEmojiInsertion.Applied -> null
+                                    ComposerEmojiInsertion.TooLong -> "В черновике не осталось места для этого эмодзи. Сократите текст или выделите фрагмент для замены."
+                                    ComposerEmojiInsertion.DraftUnavailable -> "Эмодзи не вставлен. Проверьте черновик и положение курсора."
+                                }
+                                if (emojiFeedback != null) emojiFeedbackRevision++
+                            }, contentAlignment = Alignment.Center) {
+                                BasicText(item, style = uiStyle(fontSize = 23.sp))
                             }
-                        }, contentAlignment = Alignment.Center) {
-                            BasicText(item, style = uiStyle(fontSize = 23.sp))
                         }
                     }
-                }
-            } else {
-                val hasMorePacks = index?.let { packPages.hasMore(it.sets) || it.marker != null } == true
-                LazyRow(state = packStrip, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    item {
-                        FeatureButton("Недавние", selected == null) {
-                            navigation.explicitChoice()
-                            missingDirectPack = false
-                            selectPack(null)
-                            query = ""
-                            if (recentLoad == PickerLoad.Idle) loadRecent()
-                        }
-                    }
-                    items(packs, key = { it.id }) { pack ->
-                        FeatureButton(pack.name, selected?.id == pack.id) {
-                            if (selected?.id != pack.id) {
+                } else {
+                    val hasMorePacks = index?.let { packPages.hasMore(it.sets) || it.marker != null } == true
+                    LazyRow(state = packStrip, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        item {
+                            FeatureButton("Недавние", selected == null) {
                                 navigation.explicitChoice()
                                 missingDirectPack = false
-                                selectPack(pack)
+                                selectPack(null)
                                 query = ""
+                                if (recentLoad == PickerLoad.Idle) loadRecent()
                             }
                         }
-                    }
-                    if (hasMorePacks)
-                        item {
-                            MessageActionText("Ещё наборы", ::loadCatalog, enabled = catalogLoad == PickerLoad.Ready)
+                        items(packs, key = { it.id }) { pack ->
+                            FeatureButton(pack.name, selected?.id == pack.id) {
+                                if (selected?.id != pack.id) {
+                                    navigation.explicitChoice()
+                                    missingDirectPack = false
+                                    selectPack(pack)
+                                    query = ""
+                                }
+                            }
                         }
-                }
-                selected?.let { pack ->
-                    val saved = index?.favorites.orEmpty()
-                    val add = pack.id !in saved
-                    MessageActionText(if (add) "Добавить набор в избранное" else "Убрать набор из избранного", {
-                        changing = true
-                        favoriteError = false
-                        scope.launch {
-                            try {
-                                if (catalog.favorite(chat, pack.id, add)) {
-                                    index = index?.copy(favorites = if (add) saved + pack.id else saved - pack.id)
-                                } else favoriteError = true
-                            } catch (e: CancellationException) { throw e }
-                            catch (_: Exception) { favoriteError = true }
-                            finally { changing = false }
+                        if (hasMorePacks)
+                            item {
+                                MessageActionText("Ещё наборы", ::loadCatalog, enabled = catalogLoad == PickerLoad.Ready)
+                            }
+                    }
+                    selected?.let { pack ->
+                        val saved = index?.favorites.orEmpty()
+                        val add = pack.id !in saved
+                        MessageActionText(if (add) "Добавить набор в избранное" else "Убрать набор из избранного", {
+                            changing = true
+                            favoriteError = false
+                            scope.launch {
+                                try {
+                                    if (catalog.favorite(chat, pack.id, add)) {
+                                        index = index?.copy(favorites = if (add) saved + pack.id else saved - pack.id)
+                                    } else favoriteError = true
+                                } catch (e: CancellationException) { throw e }
+                                catch (_: Exception) { favoriteError = true }
+                                finally { changing = false }
+                            }
+                        }, enabled = !changing && chat.canWriteMessages())
+                        if (favoriteError) BasicText("Не удалось изменить избранное", style = uiStyle(color = Palette.muted))
+                    }
+                    SearchField(query, "Поиск по тегам стикеров") { query = limitStickerQuery(it) }
+                    if (catalogLoad == PickerLoad.Failed) {
+                        MessageActionText("Не удалось загрузить наборы · Повторить", ::loadCatalog)
+                    } else if (missingDirectPack) {
+                        BasicText("Запрошенный набор недоступен", style = uiStyle(color = Palette.muted))
+                    } else if (catalogLoad == PickerLoad.Ready && incompleteCatalog && !hasMorePacks) {
+                        BasicText("Некоторые наборы недоступны", style = uiStyle(color = Palette.muted))
+                    }
+                    val pack = selected
+                    val gridLoad = if (pack == null) recentLoad else packLoad
+                    if (gridLoad == PickerLoad.Failed) {
+                        if (pack == null) MessageActionText("Не удалось загрузить недавние · Повторить", ::loadRecent)
+                        else MessageActionText("Не удалось загрузить стикеры · Повторить", ::loadPackStickers)
+                    }
+                    if (catalogLoad == PickerLoad.Loading || gridLoad == PickerLoad.Loading)
+                        MicaLoadingIndicator(diameter = 24.dp)
+                    val stickers = if (pack == null) remember(recent, serverRecent) {
+                        (recent + serverRecent).distinctBy { it.id }
+                    } else packStickers
+                    val visible = remember(stickers, tagQuery) {
+                        if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
+                    }
+                    val hasMoreStickers = pack != null && stickerPages.hasMore(pack.ids)
+                    if (gridLoad == PickerLoad.Ready && visible.isEmpty()) {
+                        val incomplete = if (pack == null) incompleteRecent else incompletePack
+                        val emptyMessage = when {
+                            !tagQuery.isActive && incomplete -> "Не все стикеры доступны"
+                            !tagQuery.isActive -> "Пока нет стикеров"
+                            hasMoreStickers || incomplete -> "В загруженных стикерах совпадений нет"
+                            else -> "Стикеры не найдены"
                         }
-                    }, enabled = !changing && chat.canWriteMessages())
-                    if (favoriteError) BasicText("Не удалось изменить избранное", style = uiStyle(color = Palette.muted))
-                }
-                SearchField(query, "Поиск по тегам стикеров") { query = limitStickerQuery(it) }
-                if (catalogLoad == PickerLoad.Failed) {
-                    MessageActionText("Не удалось загрузить наборы · Повторить", ::loadCatalog)
-                } else if (missingDirectPack) {
-                    BasicText("Запрошенный набор недоступен", style = uiStyle(color = Palette.muted))
-                } else if (catalogLoad == PickerLoad.Ready && incompleteCatalog && !hasMorePacks) {
-                    BasicText("Некоторые наборы недоступны", style = uiStyle(color = Palette.muted))
-                }
-                val pack = selected
-                val gridLoad = if (pack == null) recentLoad else packLoad
-                if (gridLoad == PickerLoad.Failed) {
-                    if (pack == null) MessageActionText("Не удалось загрузить недавние · Повторить", ::loadRecent)
-                    else MessageActionText("Не удалось загрузить стикеры · Повторить", ::loadPackStickers)
-                }
-                if (catalogLoad == PickerLoad.Loading || gridLoad == PickerLoad.Loading)
-                    MicaLoadingIndicator(diameter = 24.dp)
-                val stickers = if (pack == null) remember(recent, serverRecent) {
-                    (recent + serverRecent).distinctBy { it.id }
-                } else packStickers
-                val visible = remember(stickers, tagQuery) {
-                    if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
-                }
-                val hasMoreStickers = pack != null && stickerPages.hasMore(pack.ids)
-                if (gridLoad == PickerLoad.Ready && visible.isEmpty()) {
-                    val incomplete = if (pack == null) incompleteRecent else incompletePack
-                    val emptyMessage = when {
-                        !tagQuery.isActive && incomplete -> "Не все стикеры доступны"
-                        !tagQuery.isActive -> "Пока нет стикеров"
-                        hasMoreStickers || incomplete -> "В загруженных стикерах совпадений нет"
-                        else -> "Стикеры не найдены"
+                        BasicText(emptyMessage, style = uiStyle(color = Palette.muted))
                     }
-                    BasicText(emptyMessage, style = uiStyle(color = Palette.muted))
-                }
-                LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp), state = stickerGrid) {
-                    items(visible, key = { it.id }) { sticker ->
-                        StickerImage(sticker, Modifier.aspectRatio(1f).clip(Metrics.shape)
-                            .clickable { preview = sticker }.padding(4.dp))
+                    LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp), state = stickerGrid) {
+                        items(visible, key = { it.id }) { sticker ->
+                            StickerImage(sticker, Modifier.aspectRatio(1f).clip(Metrics.shape)
+                                .clickable { preview = sticker }.padding(4.dp))
+                        }
                     }
+                    if (hasMoreStickers)
+                        MessageActionText("Ещё стикеры", ::loadPackStickers, enabled = packLoad == PickerLoad.Ready)
                 }
-                if (hasMoreStickers)
-                    MessageActionText("Ещё стикеры", ::loadPackStickers, enabled = packLoad == PickerLoad.Ready)
             }
         }
     }

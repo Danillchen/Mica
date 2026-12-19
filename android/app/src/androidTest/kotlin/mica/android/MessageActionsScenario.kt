@@ -644,11 +644,25 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         enter(full)
         waitUntil("full composer draft") { nodes().any { it.isEditable && it.text?.toString() == full } }
         click("Эмодзи и стикеры")
+        waitUntil("one visible emoji-picker close control") {
+            val buttons = nodes().filter { it.isClickable }
+            buttons.count { it.contentDescription?.toString() == "Закрыть панель" } == 1 &&
+                buttons.none { it.contentDescription?.toString() == "Эмодзи и стикеры" }
+        }
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            val maxPanelPx = kotlin.math.ceil(244 * context.resources.displayMetrics.density).toInt() + 2
+            waitUntil("compact emoji pane") {
+                nodes().any { it.paneTitle?.toString() == "Эмодзи и стикеры" &&
+                    bounds(it).height() in 1..maxPanelPx }
+            }
+        }
         click("😀")
         waitFor("В черновике не осталось места для этого эмодзи. Сократите текст или выделите фрагмент для замены.")
         waitFor("😀") // rejection leaves the picker available
         check(nodes().any { it.isEditable && it.text?.toString() == full })
         click("Закрыть панель")
+        waitAbsent("Закрыть панель")
+        waitFor("Эмодзи и стикеры")
 
         val input = "A🙂B"
         enter(input)
