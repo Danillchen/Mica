@@ -47,12 +47,13 @@ internal class ConversationPlayer(
     private var tick: Job? = null
     @Volatile private var serial = 0
     private var surface: SurfaceHolder? = null
-    private var startWithSurface = false
+    private var pendingStart: PendingMediaAutoplay? = null
     private var message = ""
     private var attachment: ChatAttachment? = null
     private val audio = checkNotNull(context.getSystemService(AudioManager::class.java))
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
+    private val routes = MediaRouteObserver(audio, attributes)
     private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
         .setAudioAttributes(attributes).setOnAudioFocusChangeListener { change ->
             if (change < 0) pause()
@@ -64,7 +65,7 @@ internal class ConversationPlayer(
         val player = active ?: return
         try {
             player.setDisplay(holder)
-            if (startWithSurface) toggle()
+            startPending()
         } catch (_: IllegalStateException) { failed() }
     }
 
@@ -114,6 +115,7 @@ internal class ConversationPlayer(
         video = item as? ChatAttachment.Video
         duration = item.durationMs()
         loading = true
+        pendingStart = PendingMediaAutoplay(routes.privateOutputIds())
         val attempt = serial
         work = scope.launch {
             val next = try { createPlayer() } catch (_: Exception) {
@@ -146,11 +148,12 @@ internal class ConversationPlayer(
                     if (active === player) failed()
                     true
                 }
-                toggle()
+                startPending()
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
                 if (attempt == serial) {
+                    pendingStart = null
                     if (owned) failed()
                     loading = false
                     error = if (failure.message == "Media size") "Недостаточно места или файл больше 192 МБ"
@@ -168,11 +171,28 @@ internal class ConversationPlayer(
             attachment?.let { open(message, it) }
             return
         }
-        val player = active ?: return
+        if (active == null) return
         if (playing) { pause(); return }
-        if (video != null && surface == null) { startWithSurface = true; return }
-        startWithSurface = false
+        // A new explicit tap may play on whichever output is selected now.
+        pendingStart = PendingMediaAutoplay(routes.privateOutputIds())
+        startPending()
+    }
+
+    private fun startPending() {
+        val pending = pendingStart ?: return
+        if (!pending.canStart(routes.privateOutputIds())) {
+            pendingStart = null
+            return
+        }
+        val player = active ?: return
+        if (video != null && surface == null) return // Keep consent pending, and recheck when the surface binds.
+        pendingStart = null
         if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return
+        // Focus acquisition can cross an output change, before a queued removal reaches the main thread.
+        if (!pending.canStart(routes.privateOutputIds())) {
+            audio.abandonAudioFocusRequest(focus)
+            return
+        }
         try {
             if (position >= duration) player.seekTo(0L, MediaPlayer.SEEK_CLOSEST_SYNC)
             player.start()
@@ -200,7 +220,7 @@ internal class ConversationPlayer(
     }
 
     fun pause() {
-        startWithSurface = false
+        pendingStart = null
         tick?.cancel()
         if (playing) {
             playing = false
@@ -234,4 +254,6 @@ internal class ConversationPlayer(
             if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) pause()
         }
     }
+
+    fun observePendingRouteLoss(): () -> Unit = routes.observeRemovals { pendingStart?.onOutputsRemoved(it) }
 }

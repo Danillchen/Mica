@@ -77,11 +77,13 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
     val owner = LocalLifecycleOwner.current
     val context = LocalContext.current.applicationContext
     val audio = remember(context) { context.getSystemService(AudioManager::class.java) }
+    val routeObserver = remember(audio) { audio?.let { MediaRouteObserver(it, draftAudioAttributes) } }
     var state by remember(clip) { mutableStateOf(VoicePreviewPlayback.State()) }
-    val playback = remember(clip, audio) {
+    val playback = remember(clip, audio, routeObserver) {
         VoicePreviewPlayback(
             open = { DraftMediaPlayer(clip.file.absolutePath) },
-            requestAudioFocus = { onLost -> audio?.let { requestDraftAudioFocus(it, onLost) } }
+            requestAudioFocus = { onLost -> audio?.let { requestDraftAudioFocus(it, onLost) } },
+            privateOutputIds = { routeObserver?.privateOutputIds().orEmpty() }
         ) { state = it }
     }
     val phase = state.phase
@@ -93,7 +95,7 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
     val acceptsRouteLoss by rememberUpdatedState(!busy)
 
     SideEffect { playback.setBlocked(busy) }
-    DisposableEffect(playback, owner, context) {
+    DisposableEffect(playback, owner, context, routeObserver) {
         val listener = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) playback.close()
         }
@@ -106,9 +108,15 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else context.registerReceiver(receiver, filter)
+        val unregisterRouteObserver = routeObserver?.observeRemovals { removed ->
+            if (acceptsRouteLoss && owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                playback.onPrivateOutputsRemoved(removed)
+            }
+        }
         owner.lifecycle.addObserver(listener)
         onDispose {
             owner.lifecycle.removeObserver(listener)
+            unregisterRouteObserver?.invoke()
             context.unregisterReceiver(receiver)
             playback.close()
         }

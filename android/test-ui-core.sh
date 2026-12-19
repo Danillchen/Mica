@@ -2,7 +2,7 @@
 # Offline Kotlin/JUnit tests for Android-independent client UI state. See TEST_UI_CORE.md.
 set -euo pipefail
 
-groups=(VoicePreviewPlayback PollDraft ConversationPollDraftStore ConversationPhotoViewerOpen PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation StickerPaging EmojiPickerHeight DownloadedFilePresence MimpUpdatePackagePolicy PhotoViewportGeometry MediaSwipeDismissPolicy PendingPollVote ComposerTextChange ComposerEmojiInsertion ComposerStyleClear ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar DeliveryScheduleDeadline DeliveryDialogDraft TimelineEndControl TimelineAutoFollow TimelineMessageJump OlderHistoryAction LocalMessageSearch MessageLookupResults ConversationSelection ForwardRecipientSelection MessagePinIntent ConversationEditTarget ReplyTargetIntent DeletedMessagePreview AttachmentExportRequest OutgoingAttachmentRemovalLabel DeletedArchiveTimeline DeletedMessageArchive DeletedAttachmentFiles CompletedPhotoOriginals CompletedPlaybackOriginals)
+groups=(VoicePreviewPlayback PollDraft ConversationPollDraftStore ConversationPhotoViewerOpen PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation StickerPaging EmojiPickerHeight DownloadedFilePresence MimpUpdatePackagePolicy PhotoViewportGeometry MediaSwipeDismissPolicy PendingMediaAutoplay PendingPollVote ComposerTextChange ComposerEmojiInsertion ComposerStyleClear ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar DeliveryScheduleDeadline DeliveryDialogDraft TimelineEndControl TimelineAutoFollow TimelineMessageJump OlderHistoryAction LocalMessageSearch MessageLookupResults ConversationSelection ForwardRecipientSelection MessagePinIntent ConversationEditTarget ReplyTargetIntent DeletedMessagePreview AttachmentExportRequest OutgoingAttachmentRemovalLabel DeletedArchiveTimeline DeletedMessageArchive DeletedAttachmentFiles CompletedPhotoOriginals CompletedPlaybackOriginals)
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 check_only=false
@@ -121,7 +121,9 @@ add_source() {
 for group in "${groups[@]}"; do
     add_source "$src/main/kotlin/mica/android/$group.kt"
     add_source "$src/test/kotlin/mica/android/${group}Test.kt"
-    if [[ $group == AttachmentReplacement ]]; then
+    if [[ $group == VoicePreviewPlayback ]]; then
+        add_source "$src/main/kotlin/mica/android/PendingMediaAutoplay.kt"
+    elif [[ $group == AttachmentReplacement ]]; then
         add_source "$src/main/kotlin/mica/android/AttachmentPickerRequest.kt"
     elif [[ $group == ComposerEmojiInsertion ]]; then
         add_source "$src/main/kotlin/mica/android/ComposerTextChange.kt"

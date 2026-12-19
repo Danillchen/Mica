@@ -4,6 +4,7 @@ package mica.android
 internal class VoicePreviewPlayback(
     private val open: () -> Player,
     private val requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)?,
+    private val privateOutputIds: () -> Set<Int>,
     private val onState: (State) -> Unit
 ) {
     interface Player {
@@ -25,7 +26,7 @@ internal class VoicePreviewPlayback(
     private var player: Player? = null
     private var state = State()
     private var blocked = false
-    private var startWhenPrepared = false
+    private var pendingAutoplay: PendingMediaAutoplay? = null
     private var activeSeek: Int? = null
     private var queuedSeek: Int? = null
     private class FocusLease(var abandon: (() -> Unit)? = null)
@@ -43,7 +44,7 @@ internal class VoicePreviewPlayback(
             Phase.Idle, Phase.Failed -> start()
             Phase.Preparing -> Unit
             Phase.Playing -> withPlayer(::pause)
-            Phase.Paused -> withPlayer(::playWithFocus)
+            Phase.Paused -> withPlayer { playWithFocus(it) }
         }
     }
 
@@ -62,11 +63,15 @@ internal class VoicePreviewPlayback(
         when (state.phase) {
             Phase.Playing -> withPlayer(::pause)
             Phase.Preparing -> {
-                startWhenPrepared = false
+                pendingAutoplay?.suppress()
                 clearFocus()
             }
             else -> Unit
         }
+    }
+
+    fun onPrivateOutputsRemoved(removed: Set<Int>) {
+        if (!blocked && state.phase == Phase.Preparing) pendingAutoplay?.onOutputsRemoved(removed)
     }
 
     fun poll() {
@@ -81,18 +86,23 @@ internal class VoicePreviewPlayback(
 
     private fun start() {
         try {
+            val autoplay = PendingMediaAutoplay(currentPrivateOutputs())
+            pendingAutoplay = autoplay
             val current = open()
             player = current
-            startWhenPrepared = true
             publish(Phase.Preparing)
             current.prepare(
                 ready = {
-                    if (player === current && !blocked && state.phase == Phase.Preparing) {
-                        val autoplay = startWhenPrepared
-                        startWhenPrepared = false
-                        withPlayer {
-                            if (autoplay) playWithFocus(it)
-                            else publish(Phase.Paused, it.position())
+                    if (player === current && !blocked && state.phase == Phase.Preparing && pendingAutoplay === autoplay) {
+                        try {
+                            withPlayer {
+                                if (autoplay.canStart(currentPrivateOutputs())) {
+                                    // Acquiring audio focus may take time; recheck just before automatic play.
+                                    playWithFocus(it) { autoplay.canStart(currentPrivateOutputs()) }
+                                } else publish(Phase.Paused, it.position())
+                            }
+                        } finally {
+                            if (pendingAutoplay === autoplay) pendingAutoplay = null
                         }
                     }
                 },
@@ -115,7 +125,9 @@ internal class VoicePreviewPlayback(
         }
     }
 
-    private fun playWithFocus(current: Player) {
+    private fun currentPrivateOutputs(): Set<Int> = runCatching { privateOutputIds() }.getOrDefault(emptySet())
+
+    private fun playWithFocus(current: Player, mayStart: (() -> Boolean)? = null) {
         val lease = FocusLease()
         focusLease = lease
         val abandon = requestAudioFocus {
@@ -132,6 +144,11 @@ internal class VoicePreviewPlayback(
         }
 
         lease.abandon = abandon
+        if (mayStart?.invoke() == false) {
+            clearFocus()
+            publish(Phase.Paused, current.position())
+            return
+        }
         current.play()
         if (player === current) {
             if (focusLease === lease) publish(Phase.Playing, state.position) else pause(current)
@@ -167,7 +184,7 @@ internal class VoicePreviewPlayback(
     private fun reset(phase: Phase) {
         val previous = player
         player = null
-        startWhenPrepared = false
+        pendingAutoplay = null
         activeSeek = null
         queuedSeek = null
         clearFocus()

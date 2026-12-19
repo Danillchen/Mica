@@ -38,6 +38,7 @@ class VoicePreviewPlaybackTest {
         var releases = 0
         var canPlay = true
         var loseWhileRequesting = false
+        var afterRequest: () -> Unit = {}
         val losses = mutableListOf<() -> Unit>()
 
         fun request(onLost: () -> Unit): (() -> Unit)? {
@@ -45,6 +46,7 @@ class VoicePreviewPlaybackTest {
             if (!canPlay) return null
             losses.add(onLost)
             if (loseWhileRequesting) onLost()
+            afterRequest()
             return { releases++ }
         }
     }
@@ -53,9 +55,11 @@ class VoicePreviewPlaybackTest {
         var state = State()
         val players = mutableListOf<FakePlayer>()
         val audio = FakeAudioFocus()
+        var privateOutputs = emptySet<Int>()
         val playback = VoicePreviewPlayback(
             { FakePlayer().also { players.add(it) } },
             audio::request,
+            { privateOutputs },
             { state = it }
         )
 
@@ -328,6 +332,66 @@ class VoicePreviewPlaybackTest {
         player.seekComplete()
         assertEquals(listOf(500, 900), player.seekTargets)
         assertEquals(State(Phase.Paused, 897), f.state)
+        assertEquals(1, player.playCalls)
+    }
+
+    @Test fun privateRouteMissingAtReadySuppressesAutoplayWithoutAnyBroadcast() {
+        val f = Fixture()
+        f.privateOutputs = setOf(7)
+        val player = f.prepare()
+        f.privateOutputs = emptySet()
+
+        player.ready()
+        assertEquals(State(Phase.Paused), f.state)
+        assertEquals(0, player.playCalls)
+        assertEquals(0, f.audio.requests)
+
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing), f.state)
+        assertEquals(1, player.playCalls)
+        assertEquals(listOf(player), f.players)
+    }
+
+    @Test fun unplugAndReplugDuringPreparationDoesNotRestoreAutoplay() {
+        val f = Fixture()
+        f.privateOutputs = setOf(7)
+        val player = f.prepare()
+        f.playback.onPrivateOutputsRemoved(setOf(7))
+        // The same headphones were reconnected before the platform player called ready.
+        player.ready()
+
+        assertEquals(State(Phase.Paused), f.state)
+        assertEquals(0, player.playCalls)
+        assertEquals(0, f.audio.requests)
+        f.playback.toggle()
+        assertEquals(1, player.playCalls)
+    }
+
+    @Test fun privateRouteIsRecheckedAfterGettingFocusAndBeforeAutomaticPlay() {
+        val f = Fixture()
+        f.privateOutputs = setOf(7)
+        val player = f.prepare()
+        f.audio.afterRequest = { f.privateOutputs = emptySet() }
+
+        player.ready()
+        assertEquals(State(Phase.Paused), f.state)
+        assertEquals(1, f.audio.requests)
+        assertEquals(1, f.audio.releases)
+        assertEquals(0, player.playCalls)
+
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing), f.state)
+        assertEquals(1, player.playCalls)
+    }
+
+    @Test fun unrelatedDeviceRemovalDoesNotSuppressAnUnchangedPrivateRoute() {
+        val f = Fixture()
+        f.privateOutputs = setOf(7)
+        val player = f.prepare()
+        f.playback.onPrivateOutputsRemoved(setOf(8))
+        player.ready()
+
+        assertEquals(State(Phase.Playing), f.state)
         assertEquals(1, player.playCalls)
     }
 }

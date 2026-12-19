@@ -44,9 +44,11 @@ internal fun rememberChatPlayer(chat: Chat, catalog: MessageCatalog, enabled: Bo
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
         if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else context.registerReceiver(receiver, filter)
+        val stopObservingRoute = player.observePendingRouteLoss()
         onDispose {
             owner.lifecycle.removeObserver(observer)
             context.unregisterReceiver(receiver)
+            stopObservingRoute()
             player.stop()
         }
     }
