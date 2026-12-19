@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -102,7 +103,22 @@ internal fun ConversationScreen(
 ) {
     var details by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var tools by remember(state.chat.id) { mutableStateOf(false) }
-    var lookup by remember(state.chat.id) { mutableStateOf<String?>(null) }
+    var auxiliaryLookup by remember(state.chat.id) { mutableStateOf<String?>(null) }
+    val localSearchState = key(state.chat.id) {
+        val chatId = state.chat.id
+        val saver = remember(chatId) {
+            listSaver<LocalMessageSearch, String>(
+                save = { it.saveForChat(chatId) },
+                restore = { LocalMessageSearch.restoreForChat(chatId, it) }
+            )
+        }
+        rememberSaveable(stateSaver = saver) { mutableStateOf(LocalMessageSearch.Closed) }
+    }
+    var localSearch by localSearchState
+    fun openAuxiliaryLookup(pane: String) {
+        localSearch = LocalMessageSearch.Closed
+        auxiliaryLookup = pane
+    }
     val pollEditorState = key(state.chat.id) { rememberSaveable { mutableStateOf(false) } }
     var pollEditor by pollEditorState
     val draftSaver = remember(state.chat.id) { pollDraftSaver(state.chat.id) }
@@ -182,6 +198,8 @@ internal fun ConversationScreen(
     LaunchedEffect(screenActive) {
         if (!screenActive) {
             attachmentGallery.close(state.chat.id)
+            localSearch = LocalMessageSearch.Closed
+            auxiliaryLookup = null
             clearActions()
             selectedIds = emptySet()
             forward = emptyList()
@@ -206,7 +224,7 @@ internal fun ConversationScreen(
             pendingJump = TimelineMessageJump(state.chat.id, id)
         } else {
             pendingJump = null
-            if (id.toBigIntegerOrNull() != null) lookup = id
+            if (id.toBigIntegerOrNull() != null) openAuxiliaryLookup(id)
         }
     }
 
@@ -268,9 +286,22 @@ internal fun ConversationScreen(
             )
         }
     }
-    lookup?.let {
-        MessageLookup(state, catalog, it == "delayed", it.takeUnless { key -> key == "search" || key == "delayed" },
-            ::jumpToMessage, { lookup = null })
+    if (screenActive) {
+        val localQuery = localSearch.query
+        if (localQuery != null) {
+            key(state.chat.id, "local-message-search") {
+                MessageLookup(
+                    state, catalog, delayed = false, pinnedId = null, jump = ::jumpToMessage,
+                    close = { localSearch = LocalMessageSearch.Closed },
+                    localQuery = localQuery, onLocalQueryChange = { localSearch = localSearch.withQuery(it) }
+                )
+            }
+        } else auxiliaryLookup?.let { pane ->
+            key(state.chat.id, pane) {
+                MessageLookup(state, catalog, pane == "delayed", pane.takeUnless { it == "delayed" },
+                    ::jumpToMessage, { auxiliaryLookup = null })
+            }
+        }
     }
     fun copyMessages(messages: List<ConversationMessage>) {
         val text = messages.mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
@@ -326,7 +357,7 @@ internal fun ConversationScreen(
         }.collect { ids -> catalog.people.resolve(ids) }
     }
     val latestViewed by rememberUpdatedState(onMessageViewed)
-    val covered = lookup != null || pollEditor || forward.isNotEmpty() || sheetOpen
+    val covered = localSearch.query != null || auxiliaryLookup != null || pollEditor || forward.isNotEmpty() || sheetOpen
     val ready = state.status == ConversationStatus.Ready
     val allowReceipts = screenActive && !state.refreshing && !ghostMode && !covered && ready && !state.chat.isSelf
     LaunchedEffect(state.chat.id, allowReceipts) {
@@ -466,8 +497,12 @@ internal fun ConversationScreen(
                 enter = androidx.compose.animation.fadeIn(tween(Motion.quick)),
                 exit = androidx.compose.animation.fadeOut(tween(Motion.press))) {
                 Column(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = Metrics.gap)) {
-                    MenuRow("Поиск сообщений", { tools = false; lookup = "search" }, icon = Symbol.Search)
-                    MenuRow("Отложенные сообщения", { tools = false; lookup = "delayed" }, icon = Symbol.Clock)
+                    MenuRow("Поиск сообщений", {
+                        tools = false
+                        auxiliaryLookup = null
+                        localSearch = LocalMessageSearch.open()
+                    }, icon = Symbol.Search)
+                    MenuRow("Отложенные сообщения", { tools = false; openAuxiliaryLookup("delayed") }, icon = Symbol.Clock)
                     if (state.chat.canWriteMessages()) MenuRow(if (pollDraft.hasContent) "Черновик опроса" else "Создать опрос", {
                         tools = false; pollEditor = true
                     }, enabled = (canPublish || pollDraft.hasContent) && !pollSubmission.closesEditor, icon = Symbol.Poll)
@@ -481,7 +516,7 @@ internal fun ConversationScreen(
                         if (state.messages.any { it.id == pin.id }) jumpToMessage(pin.id) else {
                             highlightedJump = null
                             pendingJump = null
-                            lookup = pin.id
+                            openAuxiliaryLookup(pin.id)
                         }
                     }.padding(vertical = 10.dp), style = uiStyle(color = Palette.ink, fontSize = 14.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)

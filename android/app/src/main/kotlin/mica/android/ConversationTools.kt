@@ -49,15 +49,18 @@ internal fun ToolInput(text: String, hint: String, max: Int, update: (String) ->
 }
 
 @Composable
-internal fun MessageLookup(state: ConversationState, catalog: MessageCatalog, delayed: Boolean,
-                           pinnedId: String?, jump: (String) -> Unit, close: () -> Unit) {
-    var query by remember { mutableStateOf("") }
+internal fun MessageLookup(
+    state: ConversationState, catalog: MessageCatalog, delayed: Boolean, pinnedId: String?,
+    jump: (String) -> Unit, close: () -> Unit,
+    localQuery: String = "", onLocalQueryChange: (String) -> Unit = {}
+) {
     var hits by remember { mutableStateOf<List<MessageHit>?>(null) }
     var loading by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val normal = !delayed && pinnedId == null
+    val query = localQuery.takeIf { normal }.orEmpty()
     val local = remember(query, state.messages) {
         if (!normal || query.isBlank()) emptyList() else state.messages.asReversed()
             .filter { !it.removed && it.text?.contains(query.trim(), ignoreCase = true) == true }
@@ -67,7 +70,7 @@ internal fun MessageLookup(state: ConversationState, catalog: MessageCatalog, de
         hits = null
         loading = false
         failed = false
-        if (normal && attempt == 0) return@LaunchedEffect
+        if (!shouldStartMessageLookup(normal, attempt)) return@LaunchedEffect
         loading = true
         try { hits = catalog.search(state.chat, query.takeIf { normal }, pinnedId) }
         catch (e: CancellationException) { throw e }
@@ -76,7 +79,7 @@ internal fun MessageLookup(state: ConversationState, catalog: MessageCatalog, de
     }
     WorkspacePane(if (delayed) "Отложенные" else if (normal) "Поиск сообщений" else "Исходное сообщение", close) {
         if (normal) {
-            SearchField(query, "Поиск в переписке") { query = it; attempt = 0 }
+            SearchField(query, "Поиск в переписке") { onLocalQueryChange(it); attempt = 0 }
             MessageActionText("Искать во всей истории", { attempt++ }, enabled = !loading && query.isNotBlank())
         }
         if (loading) MicaLoadingIndicator(diameter = 22.dp)
