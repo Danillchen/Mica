@@ -35,6 +35,8 @@ internal object MimpGitHubUpdates {
 
     fun check(currentVersion: String): MimpRelease? = client.check(currentVersion)
 
+    fun pruneAbandonedPartFiles(directory: File): Int = MimpUpdatePartFiles.Process.pruneAbandoned(directory)
+
     fun download(
         release: MimpRelease,
         directory: File,
@@ -109,8 +111,9 @@ internal class MimpGitHubUpdateClient(
         if (staging.canonicalFile != staging || (!staging.isDirectory && !staging.mkdir()) || !staging.isDirectory) {
             throw IOException("Update staging is unavailable")
         }
-        val temporary = File.createTempFile("mimp-update-", ".part", staging)
         val installedName = File(staging, "Mimp-${release.version}-${UUID.randomUUID()}.apk")
+        val part = MimpUpdatePartFiles.Process.create(staging)
+        val temporary = part.file
         var moved = false
         var complete = false
         try {
@@ -156,9 +159,13 @@ internal class MimpGitHubUpdateClient(
             complete = true
             return installedName
         } finally {
-            if (!complete) {
-                temporary.delete()
-                if (moved) installedName.delete()
+            try {
+                if (!complete) {
+                    temporary.delete()
+                    if (moved) installedName.delete()
+                }
+            } finally {
+                part.close()
             }
         }
     }

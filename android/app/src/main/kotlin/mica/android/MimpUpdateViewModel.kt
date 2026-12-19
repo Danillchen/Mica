@@ -21,7 +21,7 @@ import kotlinx.coroutines.withContext
 /** User-initiated app updates only; independent of MAX protocol version discovery. */
 internal class MimpUpdateViewModel(application: Application) : AndroidViewModel(application) {
     private val installer = MimpUpdateInstaller(application)
-    private val directory = File(application.cacheDir, "mimp-updates")
+    private val cacheDir = application.cacheDir
     private val updates = MutableStateFlow<MimpUpdateState>(MimpUpdateState.Idle)
     val state = updates.asStateFlow()
 
@@ -73,10 +73,12 @@ internal class MimpUpdateViewModel(application: Application) : AndroidViewModel(
             var keep = false
             try {
                 val inspected = withContext(Dispatchers.IO) {
+                    val directory = MimpUpdatePartFiles.directoryIn(cacheDir)
                     if ((!directory.isDirectory && !directory.mkdirs()) ||
                         directory.canonicalFile != directory.absoluteFile
                     ) return@withContext null
-                    pruneExpiredFiles()
+                    MimpGitHubUpdates.pruneAbandonedPartFiles(directory)
+                    pruneExpiredApks(directory)
                     if (directory.usableSpace <= release.size + 8_000_000L) return@withContext null
                     val owner = currentCoroutineContext()
                     var lastPercent = -1
@@ -167,10 +169,15 @@ internal class MimpUpdateViewModel(application: Application) : AndroidViewModel(
         updates.value = MimpUpdateState.Failure(reason)
     }
 
-    private fun pruneExpiredFiles() {
+    private fun pruneExpiredApks(directory: File) {
+        // Keep the existing expiry for generated APK cache files separate from retry-time part cleanup.
         val cutoff = System.currentTimeMillis() - 24 * 60 * 60 * 1000L
         directory.listFiles().orEmpty().filter {
-            it.isFile && it.canonicalFile == it.absoluteFile && it.lastModified() in 1 until cutoff
+            generatedUpdateApkName.matches(it.name) && it.isFile &&
+                it.canonicalFile == it.absoluteFile && it.lastModified() in 1 until cutoff
         }.forEach { runCatching { it.delete() } }
     }
 }
+
+private val generatedUpdateApkName =
+    Regex("""Mimp-(?:[0-9]{1,9}\.){2}[0-9]{1,9}-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.apk""")
