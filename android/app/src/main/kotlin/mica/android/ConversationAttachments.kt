@@ -30,7 +30,10 @@ internal fun ConversationAttachments(
         it is ChatAttachment.Photo
     }
 
-    var viewerIndex by remember(photos) {
+    // A history refresh creates new Photo objects, even for an unchanged album.
+    // Keep an open pager only for the same message and the same ordered set of IDs.
+    val album = remember(messageId, photos) { photoAlbumIdentity(messageId, photos) { it.id } }
+    var viewerIndex by remember(album) {
         mutableStateOf<Int?>(null)
     }
 
