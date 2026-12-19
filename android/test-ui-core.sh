@@ -2,7 +2,7 @@
 # Offline Kotlin/JUnit tests for Android-independent client UI state. See TEST_UI_CORE.md.
 set -euo pipefail
 
-groups=(VoicePreviewPlayback PollDraft ConversationPollDraftStore PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation StickerPaging EmojiPickerHeight DownloadedFilePresence MimpUpdatePackagePolicy PhotoViewportGeometry MediaSwipeDismissPolicy PendingPollVote ComposerTextChange ComposerEmojiInsertion ComposerStyleClear ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar DeliveryScheduleDeadline DeliveryDialogDraft TimelineEndControl TimelineAutoFollow TimelineMessageJump OlderHistoryAction LocalMessageSearch MessageLookupResults ConversationSelection ForwardRecipientSelection MessagePinIntent ConversationEditTarget ReplyTargetIntent DeletedMessagePreview AttachmentExportRequest OutgoingAttachmentRemovalLabel DeletedArchiveTimeline DeletedMessageArchive DeletedAttachmentFiles CompletedPhotoOriginals CompletedPlaybackOriginals)
+groups=(VoicePreviewPlayback PollDraft ConversationPollDraftStore ConversationPhotoViewerOpen PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation StickerPaging EmojiPickerHeight DownloadedFilePresence MimpUpdatePackagePolicy PhotoViewportGeometry MediaSwipeDismissPolicy PendingPollVote ComposerTextChange ComposerEmojiInsertion ComposerStyleClear ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar DeliveryScheduleDeadline DeliveryDialogDraft TimelineEndControl TimelineAutoFollow TimelineMessageJump OlderHistoryAction LocalMessageSearch MessageLookupResults ConversationSelection ForwardRecipientSelection MessagePinIntent ConversationEditTarget ReplyTargetIntent DeletedMessagePreview AttachmentExportRequest OutgoingAttachmentRemovalLabel DeletedArchiveTimeline DeletedMessageArchive DeletedAttachmentFiles CompletedPhotoOriginals CompletedPlaybackOriginals)
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 check_only=false
@@ -125,6 +125,8 @@ for group in "${groups[@]}"; do
         add_source "$src/main/kotlin/mica/android/AttachmentPickerRequest.kt"
     elif [[ $group == ComposerEmojiInsertion ]]; then
         add_source "$src/main/kotlin/mica/android/ComposerTextChange.kt"
+    elif [[ $group == ConversationPhotoViewerOpen ]]; then
+        add_source "$src/main/kotlin/mica/android/PhotoAlbumIdentity.kt"
     elif [[ $group == ConversationPollDraftStore ]]; then
         add_source "$src/main/kotlin/mica/android/PollDraft.kt"
     elif [[ $group == DeliveryDialogDraft ]]; then

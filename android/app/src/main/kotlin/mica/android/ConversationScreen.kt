@@ -249,6 +249,51 @@ internal fun ConversationScreen(
     val forwardSelection = remember(canonicalPresentation, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
     val deleteSelection = remember(canonicalPresentation, requestedDelete, confirmsMissingMessages) { resolveSelection(requestedDelete) }
     val selected = if (timelineReady && screenActive) selection.visible else emptyList()
+    // A fullscreen viewer is a child of the conversation, not of a disposable lazy-list row.
+    val photoScope = ConversationPhotoViewerScope(deliveryDialogProcessId, deliveryAccountId, state.chat.id, deliveryConversationInstance)
+    val photoSlotState = key(photoScope, screenActive) {
+        if (!screenActive || !photoScope.canRestore) remember { mutableStateOf(ConversationPhotoViewerSlot.Empty) }
+        else {
+            val saver = remember(photoScope) {
+                listSaver<ConversationPhotoViewerSlot, String>(
+                    save = { it.save(photoScope) }, restore = { ConversationPhotoViewerSlot.restore(photoScope, it) }
+                )
+            }
+            rememberSaveable(stateSaver = saver) { mutableStateOf(ConversationPhotoViewerSlot.Empty) }
+        }
+    }
+    var photoSlot by photoSlotState
+    val photoActionsEnabled = screenActive && selected.isEmpty()
+    fun resolvePhotoViewer(viewer: ConversationPhotoViewerOpen): ConversationPhotoViewerResolution<ChatAttachment.Photo> =
+        viewer.resolve(
+            currentScope = photoScope, interactive = photoActionsEnabled, ready = timelineReady,
+            waitingForHistory = state.status == ConversationStatus.Loading || (timelineReady && state.refreshing),
+            rows = canonicalPresentation, archivedIds = archivedForChat.keys,
+            messageId = ConversationMessage::id, removed = ConversationMessage::removed,
+            photosOf = { message ->
+                if (message.extras.sticker != null || message.extras.poll != null) emptyList()
+                else conversationPhotoViewerPhotos(message.partial, message.attachments.filterIsInstance<ChatAttachment.Photo>())
+            }, photoId = ChatAttachment.Photo::id
+        )
+    val latestPhotoResolver by rememberUpdatedState(::resolvePhotoViewer)
+    fun openPhoto(album: PhotoAlbumIdentity, index: Int) {
+        val next = photoSlot.opening(photoScope, album, index)
+        val viewer = next.open ?: return
+        if (next !== photoSlot && latestPhotoResolver(viewer) is ConversationPhotoViewerResolution.Show) photoSlot = next
+    }
+    val requestedPhoto = photoSlot.open
+    val photoResolution = remember(requestedPhoto, photoScope, photoActionsEnabled, state.status, state.refreshing,
+        canonicalPresentation, archivedForChat) { requestedPhoto?.let(::resolvePhotoViewer) }
+    requestedPhoto?.let { viewer ->
+        when (val resolution = photoResolution) {
+            ConversationPhotoViewerResolution.Dismiss -> SideEffect { photoSlot = photoSlot.close(viewer) }
+            ConversationPhotoViewerResolution.Wait, null -> Unit
+            is ConversationPhotoViewerResolution.Show -> key(viewer.scope, viewer.album, viewer.opening) {
+                PhotoViewer(resolution.photos, initialIndex = viewer.initialIndex, album = viewer.album,
+                    opening = viewer.opening, onDismiss = { photoSlot = photoSlot.close(viewer) })
+            }
+        }
+    }
     // A confirmation applies to the original set, never silently to a smaller set after a deletion.
     val forward = if (timelineReady && screenActive) forwardSelection.completeActionTargets(requestedForward).orEmpty()
         else emptyList()
@@ -286,6 +331,11 @@ internal fun ConversationScreen(
         tools = false
     }
     fun back() {
+        photoSlot.open?.let { viewer ->
+            photoSlot = photoSlot.close(viewer)
+            // A pending, hidden restore must not consume Back on the underlying conversation.
+            if (latestPhotoResolver(viewer) is ConversationPhotoViewerResolution.Show) return
+        }
         when {
             sheetOpen -> attachmentGallery.close(state.chat.id)
             hasActions || tools -> clearActions()
@@ -781,6 +831,7 @@ internal fun ConversationScreen(
                                             ) == true,
                                             selectionMode = selected.isNotEmpty(),
                                             attachmentActionsEnabled = screenActive && selected.isEmpty(),
+                                            onOpenPhoto = ::openPhoto,
                                             onSelect = { toggleSelected(message.id) },
                                             onMenu = if (screenActive && !message.removed) {{
                                                 val show = menuId != message.id
@@ -1167,6 +1218,7 @@ private fun ConversationBubble(
     sourceName: String?,
     selectionMode: Boolean,
     attachmentActionsEnabled: Boolean,
+    onOpenPhoto: (PhotoAlbumIdentity, Int) -> Unit,
     onSelect: () -> Unit,
     onMenu: (() -> Unit)?,
     onSwipeReply: (() -> Unit)?,
@@ -1313,7 +1365,8 @@ private fun ConversationBubble(
                         player = player, messageId = message.id, interactive = attachmentActionsEnabled,
                         attachments = message.attachments,
                         fileTransfers = fileTransfers,
-                        onFileAction = onFileAction
+                        onFileAction = onFileAction,
+                        onOpenPhoto = onOpenPhoto
                     )
                     if (voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.BottomEnd))
                 }

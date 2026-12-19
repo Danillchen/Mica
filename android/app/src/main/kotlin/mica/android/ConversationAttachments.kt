@@ -3,14 +3,8 @@ package mica.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.saveable.listSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -24,7 +18,8 @@ internal fun ConversationAttachments(
     player: ConversationPlayer, messageId: String, interactive: Boolean,
     modifier: Modifier = Modifier,
     fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
-    onFileAction: ((ChatAttachment.File) -> Unit)? = null
+    onFileAction: ((ChatAttachment.File) -> Unit)? = null,
+    onOpenPhoto: (PhotoAlbumIdentity, Int) -> Unit
 ) {
     if (attachments.isEmpty()) return
 
@@ -33,32 +28,8 @@ internal fun ConversationAttachments(
         it is ChatAttachment.Photo
     }
 
-    // A history refresh creates new Photo objects, even for an unchanged album.
-    // Keep an open pager only for the same message and the same ordered set of IDs.
+    // Send the displayed order with the tapped index; the conversation rechecks them against live rows.
     val album = remember(messageId, photos) { photoAlbumIdentity(messageId, photos) { it.id } }
-    val openPhotoSaver = remember(album, interactive) {
-        listSaver<Int, String>(
-            save = { album.saveOpenPhoto(it, interactive) },
-            restore = { album.restoreOpenPhoto(it, interactive) }
-        )
-    }
-    // Changing policy clears an open viewer; switching it back on does not reopen anything.
-    var viewerIndex by rememberSaveable(album, interactive, stateSaver = openPhotoSaver) { mutableStateOf(-1) }
-    var viewerOpening by rememberSaveable(album) { mutableLongStateOf(0L) }
-
-    val selectedIndex = viewerIndex
-    if (interactive && selectedIndex in photos.indices) {
-        // Restore a swipe after recreation, but never borrow the pager from an earlier opening.
-        key(album, viewerOpening) {
-            PhotoViewer(
-                photos = photos,
-                initialIndex = selectedIndex,
-                album = album,
-                opening = viewerOpening,
-                onDismiss = { viewerIndex = -1 }
-            )
-        }
-    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -68,13 +39,7 @@ internal fun ConversationAttachments(
             PhotoAlbum(
                 photos = photos,
                 interactive = interactive,
-                onOpen = { photo ->
-                    val index = photos.indexOf(photo)
-                    if (interactive && index >= 0) {
-                        viewerOpening++
-                        viewerIndex = index
-                    }
-                }
+                onOpen = { index -> if (interactive) onOpenPhoto(album, index) }
             )
         }
 
@@ -129,7 +94,7 @@ internal fun ConversationAttachments(
 private fun PhotoAlbum(
     photos: List<ChatAttachment.Photo>,
     interactive: Boolean,
-    onOpen: (ChatAttachment.Photo) -> Unit
+    onOpen: (Int) -> Unit
 ) {
     when (photos.size) {
         1 -> {
@@ -138,7 +103,7 @@ private fun PhotoAlbum(
                 modifier = Modifier.fillMaxWidth(),
                 allowNetwork = true,
                 interactive = interactive,
-                onOpen = onOpen,
+                onOpen = { onOpen(0) },
                 imageContentScale = ContentScale.Fit
             )
         }
@@ -149,13 +114,13 @@ private fun PhotoAlbum(
                 horizontalArrangement =
                     Arrangement.spacedBy(6.dp)
             ) {
-                photos.forEach { photo ->
+                photos.forEachIndexed { index, photo ->
                     ConversationPhoto(
                         attachment = photo,
                         modifier = Modifier.weight(1f),
                         allowNetwork = true,
                         interactive = interactive,
-                        onOpen = onOpen,
+                        onOpen = { onOpen(index) },
                         forcedAspectRatio = 1f,
                         imageContentScale = ContentScale.Crop
                     )
@@ -174,7 +139,7 @@ private fun PhotoAlbum(
                     modifier = Modifier.fillMaxWidth(),
                     allowNetwork = true,
                     interactive = interactive,
-                    onOpen = onOpen,
+                    onOpen = { onOpen(0) },
                     forcedAspectRatio = 1.45f,
                     imageContentScale = ContentScale.Crop
                 )
@@ -184,13 +149,13 @@ private fun PhotoAlbum(
                     horizontalArrangement =
                         Arrangement.spacedBy(6.dp)
                 ) {
-                    photos.drop(1).forEach { photo ->
+                    photos.drop(1).forEachIndexed { index, photo ->
                         ConversationPhoto(
                             attachment = photo,
                             modifier = Modifier.weight(1f),
                             allowNetwork = true,
                             interactive = interactive,
-                            onOpen = onOpen,
+                            onOpen = { onOpen(index + 1) },
                             forcedAspectRatio = 1f,
                             imageContentScale = ContentScale.Crop
                         )
@@ -205,19 +170,19 @@ private fun PhotoAlbum(
                 verticalArrangement =
                     Arrangement.spacedBy(6.dp)
             ) {
-                photos.chunked(2).forEach { rowPhotos ->
+                photos.chunked(2).forEachIndexed { row, rowPhotos ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement =
                             Arrangement.spacedBy(6.dp)
                     ) {
-                        rowPhotos.forEach { photo ->
+                        rowPhotos.forEachIndexed { column, photo ->
                             ConversationPhoto(
                                 attachment = photo,
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
                                 interactive = interactive,
-                                onOpen = onOpen,
+                                onOpen = { onOpen(row * 2 + column) },
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop
                             )
@@ -233,19 +198,19 @@ private fun PhotoAlbum(
                 verticalArrangement =
                     Arrangement.spacedBy(6.dp)
             ) {
-                photos.chunked(2).forEach { rowPhotos ->
+                photos.chunked(2).forEachIndexed { row, rowPhotos ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement =
                             Arrangement.spacedBy(6.dp)
                     ) {
-                        rowPhotos.forEach { photo ->
+                        rowPhotos.forEachIndexed { column, photo ->
                             ConversationPhoto(
                                 attachment = photo,
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
                                 interactive = interactive,
-                                onOpen = onOpen,
+                                onOpen = { onOpen(row * 2 + column) },
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop
                             )
