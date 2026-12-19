@@ -79,6 +79,10 @@ internal fun MessageLookup(
             .filter { !it.removed && it.text?.contains(query.trim(), ignoreCase = true) == true }
             .map { MessageHit(it.id, it.text.orEmpty(), it.time, it.extras) }
     }
+    val availability = remember(state.messages, hiddenMessageIds) {
+        MessageLookupAvailability.from(state.messages, hiddenMessageIds, ConversationMessage::id, ConversationMessage::removed)
+    }
+    val latestAvailability by rememberUpdatedState(availability)
     LaunchedEffect(query, attempt) {
         hits = null
         loading = false
@@ -97,10 +101,9 @@ internal fun MessageLookup(
         }
         if (loading) MicaLoadingIndicator(diameter = 22.dp)
         if (failed) MessageActionText("Не удалось загрузить · Повторить", { attempt++ })
-        val list = remember(local, hits, hiddenMessageIds) {
-            (local + hits.orEmpty()).filterNot { it.id in hiddenMessageIds }.distinctBy { it.id }
+        val list = remember(local, hits, availability) {
+            availability.merge(local, hits.orEmpty(), MessageHit::id)
         }
-        val loadedIds = remember(state.messages) { state.messages.mapTo(hashSetOf()) { it.id } }
         if (list.isEmpty() && !loading && !failed && (query.isNotBlank() || !normal))
             BasicText(if (delayed) "Нет отложенных сообщений" else "Ничего не найдено", style = uiStyle(color = Palette.muted))
         LazyColumn(Modifier.weight(1f)) {
@@ -113,10 +116,17 @@ internal fun MessageLookup(
                     }
                     RichMessage(hit.text, hit.extras.marks, true)
                     Row {
-                        if (!delayed && hit.id in loadedIds) MessageActionText("Перейти", { close(); jump(hit.id) })
+                        if (!delayed && availability.canJump(hit.id)) MessageActionText("Перейти", {
+                            if (latestAvailability.canJump(hit.id)) {
+                                close()
+                                jump(hit.id)
+                            }
+                        })
                         MessageActionText("Копировать", {
-                            context.getSystemService(android.content.ClipboardManager::class.java)
-                                ?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", hit.text))
+                            if (latestAvailability.canDisplay(hit.id)) {
+                                context.getSystemService(android.content.ClipboardManager::class.java)
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", hit.text))
+                            }
                         })
                     }
                 }
