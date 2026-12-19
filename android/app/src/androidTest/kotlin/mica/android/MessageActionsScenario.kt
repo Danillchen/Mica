@@ -641,13 +641,14 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         // Mount the real fullscreen Dialog/Pager without remote media or a production test hook.
         val photos = (1..2).map { ChatAttachment.Photo(it.toBigInteger(), null, null, 320, 240) }
         val visible = mutableStateOf(true)
+        val initialPage = mutableStateOf(0)
         val dismissals = AtomicInteger()
         val closed = "MICA_TEST_D photo viewer closed"
         test.runOnMainSync {
             activity.setContent {
                 MimpTheme {
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        if (visible.value) PhotoViewer(photos) {
+                        if (visible.value) PhotoViewer(photos, initialIndex = initialPage.value) {
                             dismissals.incrementAndGet()
                             visible.value = false
                         } else BasicText(closed)
@@ -670,10 +671,21 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         swipe(.78f, .30f, .22f, .30f)
         waitFor("2 из 2")
         check(dismissals.get() == 0) { "An upward or horizontal gesture dismissed the viewer" }
+
+        // The page label can update before fling finishes. Use a fresh, idle opening on page 2.
+        click("Закрыть фото")
+        waitFor(closed)
+        check(dismissals.get() == 1) { "The close button did not dismiss exactly once" }
+        test.runOnMainSync {
+            initialPage.value = 1
+            visible.value = true
+        }
+        waitFor("2 из 2")
+        waitFor("Не удалось загрузить фото")
         swipe(.5f, .26f, .5f, .73f)
         waitFor(closed)
-        check(dismissals.get() == 1) { "Downward drag did not dismiss exactly once" }
-        report("fullscreen photo placeholder keeps horizontal paging and dismisses only on a downward drag")
+        check(dismissals.get() == 2) { "Downward drag did not dismiss the new opening exactly once" }
+        report("fullscreen photo placeholder keeps horizontal paging; a fresh opening dismisses on downward drag")
     }
 
     private fun report(message: String) {
