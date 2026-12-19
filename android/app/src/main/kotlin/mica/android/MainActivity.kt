@@ -531,7 +531,7 @@ class MainActivity : ComponentActivity() {
                             val pollTarget = model.pollDraftTarget(active.chat.id)
                             val deliveryAccountId = screen.localAccountId
                             val deliveryInstance = model.deliveryConversationInstance
-                            val editTargetId = active.editing?.id
+                            val composerScope = active.composerScope(deliveryInstance)
                             val replyTarget = active.reply?.let { ReplyTargetIntent(active.chat.id, it.id) }
                             ConversationScreen(
                                 state = active,
@@ -545,7 +545,7 @@ class MainActivity : ComponentActivity() {
                                 onRetry = model::retryHistory,
                                 onLoadOlder = model::loadOlder,
                                 onDraftChange = { text, hint ->
-                                    model.updateComposerDraft(active.chat.id, deliveryInstance, editTargetId, text, hint)
+                                    model.updateComposerDraft(composerScope, text, hint)
                                 },
                                 onInsertEmoji = model::insertComposerEmojiForDraft,
                                 onMessageViewed = model::onMessageViewed,
@@ -628,14 +628,14 @@ class MainActivity : ComponentActivity() {
                                 destinationChats = screen.chats,
                                 onReply = { msg -> model.beginReply(active.chat.id, deliveryInstance, msg.id) },
                                 onEdit = { msg -> model.beginEdit(active.chat.id, deliveryInstance, msg.id) },
-                                onCancelMode = model::cancelMessageMode,
+                                onCancelMode = { model.cancelComposerMode(composerScope) },
                                 onDeleteMessages = model::deleteMessages,
                                 onForwardMessages = model::forwardMessages,
                                 catalog = model.messageCatalog,
                                 onReact = model::react,
                                 onSendSticker = { sticker -> model.sendSticker(active.chat.id, deliveryInstance, replyTarget, sticker) },
                                 onMarks = { marks ->
-                                    model.updateComposerMarks(active.chat.id, deliveryInstance, editTargetId, marks)
+                                    model.updateComposerMarks(composerScope, marks)
                                 },
                                 onPin = model::pinMessage,
                                 onOptions = { options ->
@@ -664,7 +664,7 @@ class MainActivity : ComponentActivity() {
                                     if (pollTarget != null && model.pollDraftTarget(active.chat.id) == pollTarget)
                                         model.clearPollSubmission(active.chat.id)
                                 },
-                                onSend = { model.sendCurrentMessage(active.chat.id, deliveryInstance, editTargetId, replyTarget) }
+                                onSend = { model.sendCurrentMessage(composerScope, replyTarget) }
                             )
                         }
                     } else {

@@ -43,5 +43,10 @@ internal data class ConversationState(
     val sendUnconfirmed: Boolean = false,
     val reply: ConversationMessage? = null,
     val editing: ConversationMessage? = null,
-    val marks: List<mica.network.TextMark> = emptyList()
-)
+    val marks: List<mica.network.TextMark> = emptyList(),
+    val editOpening: Long = 0L
+) {
+    val activeEditOpening: Long? get() = editOpening.takeIf { editing != null }
+
+    fun composerScope(generation: Long) = ConversationComposerScope(chat.id, generation, editing?.id, activeEditOpening)
+}

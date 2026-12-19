@@ -72,7 +72,7 @@ internal fun ConversationScreen(
     onRetry: () -> Unit,
     onLoadOlder: () -> Unit,
     onDraftChange: (String, ComposerEditHint?) -> Unit,
-    onInsertEmoji: (Pair<String, String?>, String, ComposerEmojiInsertion.Applied) -> Boolean,
+    onInsertEmoji: (ConversationComposerScope, String, ComposerEmojiInsertion.Applied) -> Boolean,
     onMessageViewed: (String, String) -> Unit,
     onFileDownload: (String, ChatAttachment.File) -> Unit,
     ghostMode: Boolean,
@@ -135,7 +135,7 @@ internal fun ConversationScreen(
     val pollEditorState = key(state.chat.id) { rememberSaveable { mutableStateOf(false) } }
     var pollEditor by pollEditorState
     var pendingPin by remember(state.chat.id) { mutableStateOf<MessagePinIntent?>(null) }
-    val draftKey = state.chat.id to state.editing?.id
+    val draftKey = state.composerScope(deliveryConversationInstance)
     var menuField by remember(draftKey) { mutableStateOf<TextFieldValue?>(null) }
     var directStickerPicker by remember(draftKey) { mutableStateOf<DirectStickerPicker?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
@@ -198,8 +198,8 @@ internal fun ConversationScreen(
         val draft = if (state.editing == null) state.draft else ""
         mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
     }
-    val editInput = state.editing?.id?.let { messageId ->
-        key(state.chat.id, messageId) {
+    val editInput = state.editing?.let {
+        key(draftKey) {
             rememberSaveable(stateSaver = TextFieldValue.Saver) {
                 mutableStateOf(TextFieldValue(state.draft, TextRange(state.draft.length)))
             }
@@ -217,7 +217,7 @@ internal fun ConversationScreen(
     val textComposerKind = state.chat.kind in setOf(mica.network.ChatKind.DIALOG, mica.network.ChatKind.GROUP)
     val voiceItem = outgoingAttachments.singleOrNull()?.takeIf { it.recording != null }
     val insertEmojiForCurrentDraft by rememberUpdatedState<
-        (Pair<String, String?>, TextFieldValue?, String) -> ComposerEmojiInsertion
+        (ConversationComposerScope, TextFieldValue?, String) -> ComposerEmojiInsertion
     >(
         { openedFor, savedField, emoji ->
             if (openedFor != draftKey || !screenActive || !timelineReady || !textComposerKind ||
@@ -1453,7 +1453,7 @@ private fun MessageComposer(
     chat: Chat,
     members: Map<String, String>,
     onOptions: (mica.network.Delivery) -> Unit,
-    draftKey: Pair<String, String?>,
+    draftKey: ConversationComposerScope,
     input: MutableState<TextFieldValue>,
     deliveryScope: DeliveryDialogScope,
     deliveryActive: Boolean,
@@ -1479,7 +1479,7 @@ private fun MessageComposer(
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
     val canRecord = android.os.Build.VERSION.SDK_INT >= 29 && microphone &&
-        attachmentEnabled && text.isEmpty() && draftKey.second == null
+        attachmentEnabled && text.isEmpty() && draftKey.editId == null
     val (capture, start) = rememberVoiceRecorder(chat.id, canRecord, onVoiceReady) {
         stopPlayback()
         picker = false
@@ -1599,7 +1599,7 @@ private fun MessageComposer(
                 .clip(Metrics.pill)
                 .background(if (canSend) Palette.hover else Color.Transparent)
                 .semantics {
-                    contentDescription = if (draftKey.second != null) "Сохранить изменения" else "Отправить сообщение"
+                    contentDescription = if (draftKey.editId != null) "Сохранить изменения" else "Отправить сообщение"
                 }
                 .combinedClickable(
                     enabled = canSend,
@@ -1616,7 +1616,7 @@ private fun MessageComposer(
             contentAlignment = Alignment.Center
         ) {
             if (sending) HistoryLoadingIndicator()
-            else LineIcon(if (draftKey.second != null) Symbol.Check else Symbol.Send, color = sendColor)
+            else LineIcon(if (draftKey.editId != null) Symbol.Check else Symbol.Send, color = sendColor)
         }
     }
     if (picker) StickerPicker(catalog, chat, recent, null, stickersAllowed && attachmentEnabled,

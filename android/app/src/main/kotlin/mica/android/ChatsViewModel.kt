@@ -974,6 +974,10 @@ internal class ChatRepository(
         previewMutations[chatId to messageId]?.removed == true
     }
 
+    fun observedEditMutation(chatId: String, messageId: String): ConversationMessage? = synchronized(unreadStateLock) {
+        previewMutations[chatId to messageId]
+    }
+
     fun changePinIfCurrent(
         chatId: String,
         expectedPin: MessagePin?,
@@ -2218,20 +2222,20 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
 
-    fun updateComposerMarks(chatId: String, generation: Long, editId: String?, marks: List<TextMark>) {
-        val current = composerState(ConversationComposerScope(chatId, generation, editId)) ?: return
+    fun updateComposerMarks(scope: ConversationComposerScope, marks: List<TextMark>) {
+        val current = composerState(scope) ?: return
         if (current.sending || marks.size > 128 || marks.any { !MessageFeatures.valid(current.draft, it) }) return
         if (current.editing == null) draftMarks[current.chat.id] = marks
         conversationFlow.value = current.copy(marks = marks)
     }
 
     fun insertComposerEmojiForDraft(
-        draftKey: Pair<String, String?>,
+        scope: ConversationComposerScope,
         originalText: String,
         insertion: ComposerEmojiInsertion.Applied
     ): Boolean {
-        val current = conversationFlow.value ?: return false
-        if (draftKey != (current.chat.id to current.editing?.id) || originalText != current.draft ||
+        val current = composerState(scope) ?: return false
+        if (originalText != current.draft ||
             current.status != ConversationStatus.Ready || current.sending || current.chat.id in sendingChats ||
             insertion.text.length > 4096 || !insertion.hint.matches(originalText, insertion.text)
         ) return false
@@ -2239,8 +2243,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         return true
     }
 
-    fun updateComposerDraft(chatId: String, generation: Long, editId: String?, text: String, hint: ComposerEditHint?) {
-        val current = composerState(ConversationComposerScope(chatId, generation, editId)) ?: return
+    fun updateComposerDraft(scope: ConversationComposerScope, text: String, hint: ComposerEditHint?) {
+        val current = composerState(scope) ?: return
         if (!current.sending) updateDraft(text, hint)
     }
 
@@ -2861,7 +2865,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     private fun composerState(scope: ConversationComposerScope): ConversationState? =
-        conversationFlow.value?.takeIf { scope.matches(it.chat.id, conversationGeneration, it.editing?.id) }
+        conversationFlow.value?.takeIf { scope.matches(it.chat.id, conversationGeneration, it.editing?.id, it.activeEditOpening) }
 
     private fun ConversationState.closeRemovedEdit(removedChatId: String, removedId: String): ConversationState {
         val ordinary = restoreOrdinaryDraftForRemovedEdit(chat.id, editing?.id, removedChatId, removedId,
@@ -2881,12 +2885,17 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun beginEdit(chatId: String, generation: Long, messageId: String) {
         val opened = conversationFlow.value ?: return
         if (opened.chat.id != chatId || generation != conversationGeneration ||
-            opened.status != ConversationStatus.Ready || opened.sending) return
+            opened.status != ConversationStatus.Ready || opened.sending || opened.editing?.id == messageId) return
         val message = opened.resolveEditableMessage(messageId) ?: return
-        conversationFlow.value = opened.copy(editing = message, reply = null, draft = message.text.orEmpty(), marks = message.extras.marks, sendError = null)
+        conversationFlow.value = opened.copy(editing = message, editOpening = opened.editOpening + 1L,
+            reply = null, draft = message.text.orEmpty(), marks = message.extras.marks, sendError = null)
     }
 
-    fun cancelMessageMode() {
+    fun cancelComposerMode(scope: ConversationComposerScope) {
+        if (composerState(scope) != null) cancelMessageMode()
+    }
+
+    private fun cancelMessageMode() {
         val opened = conversationFlow.value ?: return
         if (opened.sending) return
         conversationFlow.value = opened.copy(
@@ -2946,25 +2955,42 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             conversationFlow.value = queued.copy(sending = true)
             try {
                 val deniedLocally = AtomicBoolean(false)
+                val dispatchBasis = AtomicReference<Pair<ConversationMessage, ConversationMessage?>?>()
                 val (result, body) = repository.mutateMessageGuarded(
                     queued.chat, ChatMessageActions.EDIT, ChatMessageActions.editBody(chatId, id, text, marks)
                 ) {
-                    (resolveLatest(sending = true) != null).also { allowed -> if (!allowed) deniedLocally.set(true) }
+                    // This guard is checked again immediately before dispatch; keep its latest permitted basis.
+                    val basis = resolveLatest(sending = true)?.second
+                    if (basis == null) deniedLocally.set(true)
+                    else dispatchBasis.set(basis to repository.observedEditMutation(chat.id, editId))
+                    basis != null
                 }
                 if (result == SendState.ACCEPTED) {
                     // A late acknowledgement must not resurrect the removed row or the closed editor.
                     val (_, message) = resolveLatest(sending = true, forDispatch = false) ?: return@operate result
                     val fields = (body as? Value.Object)?.fields
                     val payload = (fields?.get("message") as? Value.Object)?.fields ?: fields.orEmpty()
-                    val event = ConversationEvent(chat.id, message.copy(
-                        text = (payload["text"] as? Value.Text)?.value ?: text,
-                        extras = message.extras.copy(marks = marks),
-                        edited = true, partial = true,
-                        revision = payload["updateTime"].chatNumericId()
-                            ?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }?.toLong() ?: message.revision
-                    ))
-                    applyConversationEvent(event)
-                    repository.updateActionPreview(event)
+                    val acknowledgedRevision = payload["updateTime"].chatNumericId()
+                        ?.takeIf { it.signum() > 0 && it.bitLength() <= 63 }?.toLong()
+                    dispatchBasis.get()?.let { (basis, initialObservedEdit) ->
+                        // The observer can know of a newer edit before the visible history merges it.
+                        val observedEdit = repository.observedEditMutation(chat.id, editId)
+                        val canonicalRevision = listOfNotNull(message.revision, messageMutations[chat.id to editId]?.revision,
+                            observedEdit?.revision).maxOrNull()
+                        val merge = editAcknowledgementRevision(basis.revision, canonicalRevision, acknowledgedRevision,
+                            canonicalContentChanged = basis.text != message.text || basis.extras.marks != message.extras.marks,
+                            bufferedMutationChanged = observedEdit != initialObservedEdit)
+                        if (merge is EditAcknowledgementRevision.Apply) {
+                            val event = ConversationEvent(chat.id, message.copy(
+                                text = (payload["text"] as? Value.Text)?.value ?: text,
+                                extras = message.extras.copy(marks = marks),
+                                edited = true, partial = true,
+                                revision = merge.revision
+                            ))
+                            applyConversationEvent(event)
+                            repository.updateActionPreview(event)
+                        }
+                    }
                     val current = composerState(scope)
                     if (current != null) {
                         conversationFlow.value = current.copy(editing = null, draft = drafts[chat.id].orEmpty(), marks = draftMarks[chat.id].orEmpty())
@@ -3062,10 +3088,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun sendCurrentMessage(chatId: String, generation: Long, editId: String?, reply: ReplyTargetIntent?) {
-        val scope = ConversationComposerScope(chatId, generation, editId)
+    fun sendCurrentMessage(scope: ConversationComposerScope, reply: ReplyTargetIntent?) {
         val opened = composerState(scope) ?: return
-        if (editId == null) sendMessage(scope, reply) else editMessage(scope, opened)
+        if (scope.editId == null) sendMessage(scope, reply) else editMessage(scope, opened)
     }
     fun sendWithOptions(chatId: String, generation: Long, reply: ReplyTargetIntent?, delivery: Delivery) =
         sendMessage(ConversationComposerScope(chatId, generation, null), reply, delivery = delivery)

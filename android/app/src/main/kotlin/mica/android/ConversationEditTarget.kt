@@ -1,9 +1,42 @@
 package mica.android
 
 /** A rendered composer action cannot change from saving an edit to sending an ordinary draft. */
-internal data class ConversationComposerScope(val chatId: String, val generation: Long, val editId: String?) {
-    fun matches(currentChatId: String, currentGeneration: Long, currentEditId: String?): Boolean =
-        chatId == currentChatId && generation == currentGeneration && editId == currentEditId
+internal data class ConversationComposerScope(
+    val chatId: String,
+    val generation: Long,
+    val editId: String?,
+    val editOpening: Long? = null
+) {
+    fun matches(currentChatId: String, currentGeneration: Long, currentEditId: String?, currentEditOpening: Long?): Boolean =
+        chatId == currentChatId && generation == currentGeneration && editId == currentEditId &&
+            editOpening == currentEditOpening && (editId == null) == (editOpening == null)
+}
+
+internal sealed interface EditAcknowledgementRevision {
+    data class Apply(val revision: Long?) : EditAcknowledgementRevision
+    data object PreserveCanonical : EditAcknowledgementRevision
+}
+
+internal fun editAcknowledgementRevision(
+    dispatchedRevision: Long?,
+    canonicalRevision: Long?,
+    acknowledgedRevision: Long?,
+    canonicalContentChanged: Boolean,
+    bufferedMutationChanged: Boolean = false
+): EditAcknowledgementRevision {
+    if (acknowledgedRevision != null) {
+        if (canonicalRevision != null && acknowledgedRevision < canonicalRevision ||
+            dispatchedRevision != null && acknowledgedRevision < dispatchedRevision) {
+            return EditAcknowledgementRevision.PreserveCanonical
+        }
+        return EditAcknowledgementRevision.Apply(acknowledgedRevision)
+    }
+    if (canonicalContentChanged || bufferedMutationChanged || canonicalRevision != null &&
+        (dispatchedRevision == null || canonicalRevision > dispatchedRevision)) {
+        return EditAcknowledgementRevision.PreserveCanonical
+    }
+    // An unversioned acknowledgement can inherit only the revision observed at dispatch.
+    return EditAcknowledgementRevision.Apply(dispatchedRevision)
 }
 
 internal fun <T : Any> resolveLiveEditMessage(
