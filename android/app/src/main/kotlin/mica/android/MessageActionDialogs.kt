@@ -11,6 +11,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -145,8 +146,14 @@ internal fun DeleteMessagesPanel(count: Int, forEveryone: Boolean, onDismiss: ()
     }
 }
 
+internal enum class MessageComposerKind(val icon: Symbol, val cancelLabel: String) {
+    Reply(Symbol.Reply, "Отменить ответ"),
+    Edit(Symbol.Edit, "Отменить редактирование")
+}
+
 @Composable
 internal fun MessageComposerMode(
+    kind: MessageComposerKind,
     title: String,
     preview: String,
     onCancel: () -> Unit,
@@ -156,16 +163,19 @@ internal fun MessageComposerMode(
         Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        LineIcon(if (onJump == null) Symbol.Edit else Symbol.Reply, 18.dp, Palette.muted)
+        LineIcon(kind.icon, 18.dp, Palette.muted)
         Spacer(Modifier.width(Metrics.inset))
-        Column(Modifier.weight(1f)
-            .clickable(enabled = onJump != null, onClick = { onJump?.invoke() })
-            .padding(vertical = 8.dp)) {
+        val jumpAction = if (onJump != null) Modifier.heightIn(min = 48.dp).clickable(
+            role = Role.Button,
+            onClickLabel = "Перейти к исходному сообщению",
+            onClick = onJump
+        ) else Modifier
+        Column(Modifier.weight(1f).then(jumpAction).padding(vertical = 8.dp)) {
             BasicText(title, style = uiStyle(color = Palette.ink, fontSize = 13.sp))
             BasicText(preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = uiStyle(color = Palette.muted, fontSize = 13.sp))
         }
-        IconControl(Symbol.Close, "Отмена", onClick = onCancel)
+        IconControl(Symbol.Close, kind.cancelLabel, Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), onClick = onCancel)
     }
 }
 

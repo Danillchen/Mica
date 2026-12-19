@@ -781,12 +781,13 @@ internal fun ConversationScreen(
 
                 DividerLine()
                 state.editing?.let {
-                    MessageComposerMode("Редактирование", it.quoteText(), onCancelMode)
+                    MessageComposerMode(MessageComposerKind.Edit, "Редактирование", it.quoteText(), onCancelMode)
                 }
                 state.reply?.let {
                     val link = it.replyLink(state.chat)
                     val source = link.sourceName ?: profiles[it.senderId]?.name
                     MessageComposerMode(
+                        MessageComposerKind.Reply,
                         source?.let { name -> "Ответ • $name" } ?: "Ответ",
                         it.quoteText(), onCancelMode, { jumpToMessage(it.id) }
                     )
