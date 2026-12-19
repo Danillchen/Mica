@@ -136,25 +136,14 @@ internal class MessageCatalog(
 }
 
 // Offsets in message elements and Compose selections both refer to UTF-16 code units.
-internal fun adjustMarks(old: String, text: String, marks: List<TextMark>): List<TextMark> {
+internal fun adjustMarks(old: String, text: String, marks: List<TextMark>, hint: ComposerEditHint? = null): List<TextMark> {
     if (marks.isEmpty() || old == text) return marks
-    val start = old.commonPrefixWith(text).length
-    val suffix = old.drop(start).commonSuffixWith(text.drop(start)).length
-    val end = old.length - suffix
-    val delta = text.length - old.length
+    val change = ComposerTextChange.between(old, text, hint)
     return marks.mapNotNull { mark ->
-        val updated = when {
-            mark.end <= start -> mark
-            mark.from >= end -> mark.copy(from = mark.from + delta)
-            mark.type == "USER_MENTION" -> return@mapNotNull null
-            mark.from >= start && mark.end <= end -> return@mapNotNull null
-            else -> {
-                val left = minOf(mark.from, start)
-                val right = if (mark.end > end) mark.end + delta else start
-                mark.copy(from = left, length = right - left)
-            }
-        }
-        updated.takeIf { MessageFeatures.valid(text, it) }
+        val range = change.moveRange(mark.from, mark.end, discardOnOverlap = mark.type == "USER_MENTION")
+            ?: return@mapNotNull null
+        mark.copy(from = range.start, length = range.end - range.start)
+            .takeIf { MessageFeatures.valid(text, it) }
     }
 }
 

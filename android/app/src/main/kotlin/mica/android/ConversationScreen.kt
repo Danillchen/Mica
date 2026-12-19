@@ -64,7 +64,7 @@ internal fun ConversationScreen(
     onBack: () -> Unit,
     onRetry: () -> Unit,
     onLoadOlder: () -> Unit,
-    onDraftChange: (String) -> Unit,
+    onDraftChange: (String, ComposerEditHint?) -> Unit,
     onMessageViewed: (String, String) -> Unit,
     onFileDownload: (String, ChatAttachment.File) -> Unit,
     ghostMode: Boolean,
@@ -558,7 +558,7 @@ internal fun ConversationScreen(
             }
             packId?.let { id ->
                 StickerPicker(catalog, state.chat, emptyList(), id, canPublish,
-                    insert = { packId = null; onDraftChange(state.draft + it) },
+                    insert = { packId = null; onDraftChange(state.draft + it, null) },
                     send = { packId = null; onSendSticker(it) }, dismiss = { packId = null })
             }
 
@@ -1086,7 +1086,7 @@ private fun MessageComposer(
     recent: List<Sticker>,
     onSendSticker: (Sticker) -> Unit,
     stickersAllowed: Boolean,
-    onTextChange: (String) -> Unit,
+    onTextChange: (String, ComposerEditHint?) -> Unit,
     onSend: () -> Unit,
     onOpenAttachments: () -> Unit,
     attachmentEnabled: Boolean,
@@ -1127,8 +1127,9 @@ private fun MessageComposer(
                 val next = text.replaceRange(at, cursor, "$mention ")
                 if (next.length <= 4096 && marks.size < 128) {
                     field = TextFieldValue(next, TextRange(at + mention.length + 1))
-                    onTextChange(next)
-                    onMarks(adjustMarks(text, next, marks) + TextMark("USER_MENTION", at, mention.length, entityId = id.toLongOrNull()))
+                    val hint = ComposerEditHint.replacing(text, at, cursor)
+                    onTextChange(next, hint)
+                    onMarks(adjustMarks(text, next, marks, hint) + TextMark("USER_MENTION", at, mention.length, entityId = id.toLongOrNull()))
                 }
             }
         }
@@ -1149,8 +1150,15 @@ private fun MessageComposer(
                 value = value,
                 onValueChange = {
                     if (it.text.length <= 4096) {
+                        val previous = field
                         field = it
-                        if (it.text != text) onTextChange(it.text)
+                        if (it.text != previous.text) {
+                            val hint = ComposerEditHint.fromField(
+                                previous.text, it.text, previous.selection.start, previous.selection.end,
+                                it.selection.start, it.selection.end
+                            )
+                            onTextChange(it.text, hint)
+                        }
                     }
                 },
                 visualTransformation = remember(marks) {
@@ -1229,7 +1237,7 @@ private fun MessageComposer(
             val next = text.replaceRange(start, value.selection.max, emoji)
             if (next.length <= 4096) {
                 field = TextFieldValue(next, TextRange(start + emoji.length))
-                onTextChange(next)
+                onTextChange(next, ComposerEditHint.replacing(text, start, value.selection.max))
             }
             picker = false
         }, send = { picker = false; onSendSticker(it) }, dismiss = { picker = false })

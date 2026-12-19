@@ -1962,13 +1962,13 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         conversationFlow.value = current.copy(marks = marks)
     }
 
-    fun updateDraft(text: String) {
+    fun updateDraft(text: String, hint: ComposerEditHint?) {
         val current = conversationFlow.value ?: return
 
         if (text.length > 4096) return
         if (current.chat.id in sendingChats) return
 
-        val marks = adjustMarks(current.draft, text, current.marks)
+        val marks = adjustMarks(current.draft, text, current.marks, hint)
         if (current.editing != null) {
             conversationFlow.value = current.copy(draft = text, marks = marks)
             return
