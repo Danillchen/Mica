@@ -577,11 +577,14 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         test.runOnMainSync {
             val viewModel = ViewModelProvider(activity as MainActivity)[ChatsViewModel::class.java]
             model.set(viewModel)
-            val message = checkNotNull(viewModel.conversation.value).messages
+            val opened = checkNotNull(viewModel.conversation.value)
+            val message = opened.messages
                 .single { it.text == incoming && !it.removed }
             selected.set(message.id)
             // Use the fixture-backed model, not the UI confirmation that clears local selection first.
-            viewModel.deleteMessages(listOf(message), forEveryone = false)
+            val screen = viewModel.state.value
+            val scope = checkNotNull(viewModel.renderedDeleteScope(opened, screen.localAccountId, screen.sessionEpoch))
+            viewModel.deleteMessages(ConfirmedConversationDelete(scope, listOf(message.id), forEveryone = false))
         }
         waitUntil("selected message disappears while selection was active") {
             model.get().conversation.value?.messages?.none { it.id == selected.get() && !it.removed } == true

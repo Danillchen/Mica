@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -1025,7 +1026,7 @@ internal class ChatRepository(
         mutateMessageGuarded(chat, opcode, body) { true }
 
     suspend fun mutateMessageGuarded(
-        chat: Chat, opcode: Int, body: Value.Object, dispatchAllowed: () -> Boolean
+        chat: Chat, opcode: Int, body: Value.Object, onDispatch: () -> Unit = {}, dispatchAllowed: () -> Boolean
     ): Pair<SendState, Value?> = sendLock.withLock {
             val active = network
             if (active == null || stateFlow.value.connection != Connection.Ready ||
@@ -1035,6 +1036,7 @@ internal class ChatRepository(
                 runInterruptible(Dispatchers.IO) {
                     if (!dispatchAllowed() || network !== active || active.state != ConnectionState.OPEN)
                         return@runInterruptible SendState.REJECTED to null
+                    onDispatch()
                     val pending = active.request(opcode, body, 10000)
                     try {
                         val reply = pending.get(11, TimeUnit.SECONDS)
@@ -1601,7 +1603,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     )
     val deletedMessagePreviews = deletedArchive.snapshot
     private var deletedArchiveResetting = false
-    private val localDeletesInFlight = mutableMapOf<Pair<String, String>, Int>()
+    @Volatile private var deleteAccountLifetime = 0L
+    private val localDeletesInFlight = ConcurrentHashMap.newKeySet<ConfirmedConversationDelete>()
 
     init {
         if (!showDeletedMessagesFlow.value) deletedArchive.selectOwner(null, purge = true)
@@ -1643,7 +1646,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         locallyDeleted: Boolean = false,
         confirmedTime: Long? = null
     ): Boolean {
-        if (locallyDeleted || (chatId to messageId) in localDeletesInFlight) {
+        if (locallyDeleted || localDeletesInFlight.any {
+                it.scope.chatId == chatId && messageId in it && it.scope.accountLifetime == deleteAccountLifetime
+            }) {
             deletedPreviews.discard(chatId, messageId)
             deletedArchive.discard(chatId, messageId)
             return false
@@ -2920,20 +2925,20 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         android.widget.Toast.makeText(getApplication<Application>(), message, android.widget.Toast.LENGTH_SHORT).show()
     }
 
-    private fun operate(key: String, operation: suspend () -> SendState) {
+    private fun operate(key: String, canNotify: () -> Boolean = { true }, operation: suspend () -> SendState?) {
         if (key in uncertainOperations) {
-            actionNotice("Операция уже могла выполниться. Проверьте историю.")
+            if (canNotify()) actionNotice("Операция уже могла выполниться. Проверьте историю.")
             return
         }
         if (!busyMessageOperations.add(key)) return
         viewModelScope.launch {
             try {
                 when (operation()) {
-                    SendState.ACCEPTED -> Unit
-                    SendState.REJECTED -> actionNotice("Сервер отклонил операцию.")
+                    SendState.ACCEPTED, null -> Unit
+                    SendState.REJECTED -> if (canNotify()) actionNotice("Сервер отклонил операцию.")
                     SendState.UNCONFIRMED -> {
                         uncertainOperations.add(key)
-                        actionNotice("Операция не подтверждена. Проверьте историю.")
+                        if (canNotify()) actionNotice("Операция не подтверждена. Проверьте историю.")
                     }
                 }
             } finally {
@@ -3017,41 +3022,83 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun deleteMessages(messages: List<ConversationMessage>, forEveryone: Boolean) {
-        val opened = conversationFlow.value ?: return
-        val chat = opened.chat
-        val chatId = chat.id.toBigIntegerOrNull() ?: return
-        val selected = opened.messages.filter { current -> messages.any { it.id == current.id } }
-        if (selected.isEmpty() || selected.any {
-            val rights = messageActionRights(chat, it)
-            !rights.delete || (forEveryone && !rights.deleteForEveryone)
-        }) return
-        val ids = selected.map { it.id.toBigIntegerOrNull() ?: return }
-        operate("delete:${chat.id}:${ids.joinToString(",")}") {
-            val localKeys = selected.map { chat.id to it.id }
-            localKeys.forEach { key -> localDeletesInFlight[key] = (localDeletesInFlight[key] ?: 0) + 1 }
+    private fun deleteScope(chatId: String, screen: ChatScreen) =
+        ConversationDeleteScope(chatId, conversationGeneration, screen.localAccountId, screen.sessionEpoch, deleteAccountLifetime)
+
+    fun renderedDeleteScope(shown: ConversationState, accountId: String?, sessionEpoch: Long): ConversationDeleteScope? {
+        if (conversationFlow.value !== shown) return null
+        val screen = state.value
+        return deleteScope(shown.chat.id, screen).takeIf {
+            screen.hasSnapshot && it.sameSession(accountId, sessionEpoch, deleteAccountLifetime)
+        }
+    }
+
+    fun deleteMessages(intent: ConfirmedConversationDelete) {
+        val scope = intent.scope
+        fun sameSession(screen: ChatScreen) =
+            screen.hasSnapshot && scope.sameSession(screen.localAccountId, screen.sessionEpoch, deleteAccountLifetime)
+        fun sameOpening() = conversationFlow.value?.chat?.id == scope.chatId &&
+            scope.opening == conversationGeneration && sameSession(state.value)
+        fun reportLocalCancellation() {
+            if (sameOpening()) actionNotice("Удаление не выполнено. Выберите сообщения заново.")
+        }
+        fun resolveLatest(): Chat? {
+            val opened = conversationFlow.value ?: return null
+            val screen = state.value
+            if (!sameSession(screen) || screen.connection != Connection.Ready || opened.status != ConversationStatus.Ready)
+                return null
+            val chat = screen.chats.singleOrNull { it.id == scope.chatId } ?: return null
+            return chat.takeIf {
+                intent.resolve(deleteScope(opened.chat.id, screen), opened.messages, ConversationMessage::id,
+                    ConversationMessage::removed, { id -> repository.hasObservedRemoval(scope.chatId, id) }
+                ) { message, forEveryone ->
+                    val rights = messageActionRights(chat, message)
+                    rights.delete && (!forEveryone || rights.deleteForEveryone)
+                } != null
+            }
+        }
+        val chatId = scope.chatId.toBigIntegerOrNull()
+        val ids = intent.numericIds
+        if (chatId == null || ids == null || resolveLatest() == null) {
+            reportLocalCancellation()
+            return
+        }
+        val operationKey = "delete:${scope.accountLifetime}:${scope.accountId}:${scope.chatId}:${ids.sorted().joinToString(",")}"
+        operate(operationKey, canNotify = ::sameOpening) {
+            val chat = resolveLatest()
+            if (chat == null) {
+                reportLocalCancellation()
+                return@operate null
+            }
+            val dispatched = AtomicBoolean(false)
             try {
-                val (result) = repository.mutateMessage(
-                    chat, ChatMessageActions.DELETE, ChatMessageActions.deleteBody(chatId, ids, !forEveryone)
-                )
+                val (result) = repository.mutateMessageGuarded(
+                    chat, ChatMessageActions.DELETE, ChatMessageActions.deleteBody(chatId, ids, !intent.forEveryone),
+                    onDispatch = {
+                        localDeletesInFlight.add(intent)
+                        dispatched.set(true)
+                    }
+                ) { resolveLatest() != null }
+                if (!dispatched.get()) {
+                    reportLocalCancellation()
+                    return@operate null
+                }
+                if (!sameSession(state.value)) return@operate null
                 if (result == SendState.ACCEPTED) {
-                    selected.forEach {
-                        val event = ConversationEvent(chat.id, ConversationEvents.removed(it.id))
+                    intent.messageIds.forEach { id ->
+                        val event = ConversationEvent(chat.id, ConversationEvents.removed(id))
                         applyConversationEvent(event, locallyDeleted = true)
                         repository.updateActionPreview(event)
                     }
                     val current = conversationFlow.value
                     if (current?.chat?.id == chat.id &&
-                        (selected.any { it.id == current.editing?.id } || selected.any { it.id == current.reply?.id })) {
+                        (current.editing?.id?.let { it in intent } == true || current.reply?.id?.let { it in intent } == true)) {
                         cancelMessageMode()
                     }
                 }
                 result
             } finally {
-                localKeys.forEach { key ->
-                    val remaining = (localDeletesInFlight[key] ?: 1) - 1
-                    if (remaining <= 0) localDeletesInFlight.remove(key) else localDeletesInFlight[key] = remaining
-                }
+                localDeletesInFlight.remove(intent)
             }
         }
     }
@@ -3719,6 +3766,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun retry() = launchSupervisor(retry = true)
 
     fun reset() {
+        deleteAccountLifetime++
         val downloads = fileDownloadJobs.values.toList()
         downloads.forEach { it.cancel() }
         uploadJobs.values.toList().forEach { it.cancel() }

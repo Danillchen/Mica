@@ -533,6 +533,7 @@ class MainActivity : ComponentActivity() {
                             val deliveryInstance = model.deliveryConversationInstance
                             val composerScope = active.composerScope(deliveryInstance)
                             val replyTarget = active.reply?.let { ReplyTargetIntent(active.chat.id, it.id) }
+                            val deleteScope = model.renderedDeleteScope(active, deliveryAccountId, screen.sessionEpoch)
                             ConversationScreen(
                                 state = active,
                                 deliveryAccountId = deliveryAccountId,
@@ -629,6 +630,7 @@ class MainActivity : ComponentActivity() {
                                 onReply = { msg -> model.beginReply(active.chat.id, deliveryInstance, msg.id) },
                                 onEdit = { msg -> model.beginEdit(active.chat.id, deliveryInstance, msg.id) },
                                 onCancelMode = { model.cancelComposerMode(composerScope) },
+                                deleteScope = deleteScope,
                                 onDeleteMessages = model::deleteMessages,
                                 onForwardMessages = model::forwardMessages,
                                 catalog = model.messageCatalog,

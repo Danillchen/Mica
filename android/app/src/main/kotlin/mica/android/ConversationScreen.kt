@@ -96,7 +96,8 @@ internal fun ConversationScreen(
     onReply: (ConversationMessage) -> Unit,
     onEdit: (ConversationMessage) -> Unit,
     onCancelMode: () -> Unit,
-    onDeleteMessages: (List<ConversationMessage>, Boolean) -> Unit,
+    deleteScope: ConversationDeleteScope?,
+    onDeleteMessages: (ConfirmedConversationDelete) -> Unit,
     onForwardMessages: (List<ConversationMessage>, Chat) -> Unit,
     catalog: MessageCatalog,
     onReact: (ConversationMessage, String) -> Unit,
@@ -145,7 +146,16 @@ internal fun ConversationScreen(
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     var forwardIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
-    var deletingIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
+    var pendingDelete by remember(state.chat.id) { mutableStateOf<ConversationDeletePrompt?>(null) }
+    val latestDeleteScope by rememberUpdatedState(deleteScope)
+    val latestDeleteAction by rememberUpdatedState(onDeleteMessages)
+    fun openDelete(ids: List<String>) {
+        val scope = deleteScope ?: return
+        if (scope == latestDeleteScope) pendingDelete = ConversationDeletePrompt.open(scope, ids)
+    }
+    fun dismissDelete(prompt: ConversationDeletePrompt) {
+        if (pendingDelete === prompt) pendingDelete = null
+    }
     val archivedForChat = remember(state.chat.id, deletedMessagePreviews) {
         deletedMessagePreviews.filter { (id, archive) -> id == archive.messageId && archive.chatId == state.chat.id }
     }
@@ -241,13 +251,16 @@ internal fun ConversationScreen(
     val confirmsMissingMessages = timelineReady && !state.refreshing
     val requestedSelection = selectedIds
     val requestedForward = forwardIds
-    val requestedDelete = deletingIds
+    val requestedDelete = pendingDelete
+    val requestedDeleteIds = requestedDelete?.idSet.orEmpty()
     fun resolveSelection(ids: Set<String>) = resolveConversationSelection(
         ids, canonicalPresentation, confirmsMissingMessages, ConversationMessage::id, ConversationMessage::removed
     )
     val selection = remember(canonicalPresentation, requestedSelection, confirmsMissingMessages) { resolveSelection(requestedSelection) }
     val forwardSelection = remember(canonicalPresentation, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
-    val deleteSelection = remember(canonicalPresentation, requestedDelete, confirmsMissingMessages) { resolveSelection(requestedDelete) }
+    val deleteSelection = remember(canonicalPresentation, requestedDeleteIds, confirmsMissingMessages) {
+        resolveSelection(requestedDeleteIds)
+    }
     val selected = if (timelineReady && screenActive) selection.visible else emptyList()
     // A fullscreen viewer is a child of the conversation, not of a disposable lazy-list row.
     val photoScope = ConversationPhotoViewerScope(deliveryDialogProcessId, deliveryAccountId, state.chat.id, deliveryConversationInstance)
@@ -297,16 +310,18 @@ internal fun ConversationScreen(
     // A confirmation applies to the original set, never silently to a smaller set after a deletion.
     val forward = if (timelineReady && screenActive) forwardSelection.completeActionTargets(requestedForward).orEmpty()
         else emptyList()
-    val deleting = if (timelineReady && screenActive) deleteSelection.completeActionTargets(requestedDelete).orEmpty()
+    val deleting = if (timelineReady && screenActive && requestedDelete?.canConfirm(deleteScope) == true)
+        deleteSelection.completeActionTargets(requestedDeleteIds).orEmpty()
         else emptyList()
-    if (selection.retainedIds != requestedSelection || forwardSelection.retainedIds != requestedForward ||
-        deleteSelection.retainedIds != requestedDelete) SideEffect {
+    if (selection.retainedIds != requestedSelection || forwardSelection.retainedIds != requestedForward) SideEffect {
         if (selectedIds == requestedSelection && selection.retainedIds != requestedSelection)
             selectedIds = selection.retainedIds
         if (forwardIds == requestedForward && forwardSelection.retainedIds != requestedForward)
             forwardIds = emptySet()
-        if (deletingIds == requestedDelete && deleteSelection.retainedIds != requestedDelete)
-            deletingIds = emptySet()
+    }
+    if (requestedDelete != null && (requestedDelete.isObsolete(deleteScope) ||
+            deleteSelection.retainedIds != requestedDeleteIds)) SideEffect {
+        dismissDelete(requestedDelete)
     }
     val selectedRights = remember(state.chat, selected) { selected.map { messageActionRights(state.chat, it) } }
     val menuMessage = remember(canonicalPresentation, menuId) {
@@ -327,7 +342,7 @@ internal fun ConversationScreen(
         pendingPin = null
         menuField = null
         directStickerPicker = null
-        deletingIds = emptySet()
+        pendingDelete = null
         tools = false
     }
     fun back() {
@@ -336,6 +351,7 @@ internal fun ConversationScreen(
             // A pending, hidden restore must not consume Back on the underlying conversation.
             if (latestPhotoResolver(viewer) is ConversationPhotoViewerResolution.Show) return
         }
+        if (deleting.isEmpty()) pendingDelete = null
         when {
             sheetOpen -> attachmentGallery.close(state.chat.id)
             hasActions || tools -> clearActions()
@@ -353,7 +369,6 @@ internal fun ConversationScreen(
             clearActions()
             selectedIds = emptySet()
             forwardIds = emptySet()
-            deletingIds = emptySet()
         }
     }
 
@@ -661,7 +676,7 @@ internal fun ConversationScreen(
                         forwardIds = selection.visibleIds
                     }
                     if (selectedRights.all { it.delete }) IconControl(Symbol.Delete, "Удалить", color = Palette.danger) {
-                        deletingIds = selection.visibleIds
+                        openDelete(selected.map(ConversationMessage::id))
                     }
                 } else {
                     IconControl(Symbol.Back, "Назад", onClick = ::back)
@@ -950,7 +965,7 @@ internal fun ConversationScreen(
                     },
                     onDismiss = { menuId = null; menuField = null }, onReply = { onReply(message) },
                     onCopy = { copyMessages(listOf(message)) }, onForward = { forwardIds = setOf(message.id) },
-                    onEdit = { onEdit(message) }, onDelete = { deletingIds = setOf(message.id) },
+                    onEdit = { onEdit(message) }, onDelete = { openDelete(listOf(message.id)) },
                     onSelect = { toggleSelected(message.id) },
                     onSave = favorite?.takeIf { rights.forward && connection == Connection.Ready }?.let { saved ->
                         { onForwardMessages(listOf(message), saved) }
@@ -973,17 +988,17 @@ internal fun ConversationScreen(
                 }
             }
 
-            if (deleting.isNotEmpty()) {
-                DeleteMessagesPanel(
-                    deleting.size, deleting.all { messageActionRights(state.chat, it).deleteForEveryone },
-                    onDismiss = { deletingIds = emptySet() }
-                ) { forEveryone ->
-                    val current = currentSelection(requestedDelete).completeActionTargets(requestedDelete)
-                    if (deletingIds == requestedDelete && current != null) {
-                        onDeleteMessages(current, forEveryone)
-                        selectedIds = emptySet()
+            if (requestedDelete != null && deleting.isNotEmpty()) key(requestedDelete) {
+                DeleteMessagesPanel(deleting.size, deleting.all { messageActionRights(state.chat, it).deleteForEveryone },
+                    onDismiss = { dismissDelete(requestedDelete) }) { forEveryone ->
+                    if (pendingDelete === requestedDelete) {
+                        dismissDelete(requestedDelete)
+                        val intent = requestedDelete.confirm(latestDeleteScope, forEveryone)
+                        if (intent != null && currentSelection(requestedDeleteIds).completeActionTargets(requestedDeleteIds) != null) {
+                            latestDeleteAction(intent)
+                            selectedIds = emptySet()
+                        }
                     }
-                    deletingIds = emptySet()
                 }
             }
 
