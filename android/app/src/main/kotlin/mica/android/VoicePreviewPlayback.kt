@@ -25,6 +25,7 @@ internal class VoicePreviewPlayback(
     private var player: Player? = null
     private var state = State()
     private var blocked = false
+    private var startWhenPrepared = false
     private var activeSeek: Int? = null
     private var queuedSeek: Int? = null
     private class FocusLease(var abandon: (() -> Unit)? = null)
@@ -56,6 +57,18 @@ internal class VoicePreviewPlayback(
         return canSeek()
     }
 
+    fun onOutputBecomingNoisy() {
+        if (blocked) return
+        when (state.phase) {
+            Phase.Playing -> withPlayer(::pause)
+            Phase.Preparing -> {
+                startWhenPrepared = false
+                clearFocus()
+            }
+            else -> Unit
+        }
+    }
+
     fun poll() {
         if (!blocked && state.phase == Phase.Playing && activeSeek == null) {
             withPlayer { publish(Phase.Playing, it.position()) }
@@ -70,11 +83,17 @@ internal class VoicePreviewPlayback(
         try {
             val current = open()
             player = current
+            startWhenPrepared = true
             publish(Phase.Preparing)
             current.prepare(
                 ready = {
                     if (player === current && !blocked && state.phase == Phase.Preparing) {
-                        withPlayer(::playWithFocus)
+                        val autoplay = startWhenPrepared
+                        startWhenPrepared = false
+                        withPlayer {
+                            if (autoplay) playWithFocus(it)
+                            else publish(Phase.Paused, it.position())
+                        }
                     }
                 },
                 complete = { if (player === current) close() },
@@ -148,6 +167,7 @@ internal class VoicePreviewPlayback(
     private fun reset(phase: Phase) {
         val previous = player
         player = null
+        startWhenPrepared = false
         activeSeek = null
         queuedSeek = null
         clearFocus()

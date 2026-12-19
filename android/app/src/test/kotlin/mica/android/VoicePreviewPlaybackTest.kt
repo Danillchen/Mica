@@ -271,4 +271,63 @@ class VoicePreviewPlaybackTest {
         f.playback.close()
         assertEquals(1, f.audio.releases)
     }
+
+    @Test fun outputRouteLossPausesAtTheActualPositionUntilAnExplicitResume() {
+        val f = Fixture()
+        f.playback.onOutputBecomingNoisy() // An idle controller does not poison a later tap.
+        val player = f.prepare()
+        player.ready()
+        player.positionMs = 732
+
+        f.playback.onOutputBecomingNoisy()
+        f.playback.onOutputBecomingNoisy()
+        f.playback.poll()
+        assertEquals(State(Phase.Paused, 732), f.state)
+        assertEquals(1, player.pauseCalls)
+        assertEquals(1, player.playCalls)
+        assertEquals(1, f.audio.releases)
+
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing, 732), f.state)
+        assertEquals(2, player.playCalls)
+        assertEquals(listOf(player), f.players)
+    }
+
+    @Test fun outputRouteLossWhilePreparingPreventsAutoplayWhenReady() {
+        val f = Fixture()
+        val player = f.prepare()
+        f.playback.onOutputBecomingNoisy()
+        assertEquals(State(Phase.Preparing), f.state)
+
+        player.ready()
+        player.ready()
+        assertEquals(State(Phase.Paused), f.state)
+        assertEquals(0, player.playCalls)
+        assertEquals(0, f.audio.requests)
+
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing), f.state)
+        assertEquals(1, player.playCalls)
+        assertEquals(1, f.audio.requests)
+    }
+
+    @Test fun outputRouteLossKeepsTheInFlightAndQueuedSeekWhilePaused() {
+        val f = Fixture()
+        val player = f.prepare()
+        player.ready()
+        player.positionMs = 100
+        f.playback.poll()
+        f.playback.seekTo(500)
+        f.playback.seekTo(900)
+
+        f.playback.onOutputBecomingNoisy()
+        assertEquals(State(Phase.Paused, 100), f.state)
+        player.positionMs = 501
+        player.seekComplete()
+        player.positionMs = 897
+        player.seekComplete()
+        assertEquals(listOf(500, 900), player.seekTargets)
+        assertEquals(State(Phase.Paused, 897), f.state)
+        assertEquals(1, player.playCalls)
+    }
 }

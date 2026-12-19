@@ -1,9 +1,14 @@
 package mica.android
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.compose.BackHandler
@@ -85,14 +90,28 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
     val failed = phase == VoicePreviewPlayback.Phase.Failed
     val canSeek = !busy && clip.duration > 0 && (playing || phase == VoicePreviewPlayback.Phase.Paused)
     val levels = remember(clip) { voiceLevels(clip.wave,36) }
+    val acceptsRouteLoss by rememberUpdatedState(!busy)
 
     SideEffect { playback.setBlocked(busy) }
-    DisposableEffect(playback, owner) {
+    DisposableEffect(playback, owner, context) {
         val listener = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) playback.close()
         }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY && acceptsRouteLoss &&
+                    owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) playback.onOutputBecomingNoisy()
+            }
+        }
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else context.registerReceiver(receiver, filter)
         owner.lifecycle.addObserver(listener)
-        onDispose { owner.lifecycle.removeObserver(listener); playback.close() }
+        onDispose {
+            owner.lifecycle.removeObserver(listener)
+            context.unregisterReceiver(receiver)
+            playback.close()
+        }
     }
     LaunchedEffect(playback, playing, busy) {
         if (playing && !busy) {
