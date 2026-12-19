@@ -965,6 +965,35 @@ internal class ChatRepository(
         stateFlow.update { s -> s.copy(chats = s.chats.map { if (it.id == chatId) it.copy(pinnedMessage = pin) else it }) }
     }
 
+    fun hasObservedRemoval(chatId: String, messageId: String): Boolean = synchronized(unreadStateLock) {
+        previewMutations[chatId to messageId]?.removed == true
+    }
+
+    fun changePinIfCurrent(
+        chatId: String,
+        expectedPin: MessagePin?,
+        expectedEpoch: Long,
+        expectedAccount: String?,
+        pin: MessagePin?
+    ): Boolean = synchronized(unreadStateLock) {
+        while (true) {
+            val current = stateFlow.value
+            val chat = current.chats.singleOrNull { it.id == chatId }
+            if (chat == null || chat.pinnedMessage != expectedPin ||
+                (pin != null && previewMutations[chatId to pin.id]?.removed == true) ||
+                current.connection != Connection.Ready || !current.hasSnapshot ||
+                current.sessionEpoch != expectedEpoch || current.localAccountId != expectedAccount
+            ) return@synchronized false
+
+            val updated = current.copy(chats = current.chats.map {
+                if (it.id == chatId) it.copy(pinnedMessage = pin) else it
+            })
+            if (stateFlow.compareAndSet(current, updated)) return@synchronized true
+        }
+        @Suppress("UNREACHABLE_CODE")
+        false
+    }
+
     suspend fun readChatFeature(opcode: Int, body: Value.Object): Value.Object {
         require(opcode in setOf(MessageFeatures.SYNC, MessageFeatures.SECTION, MessageFeatures.ASSETS, MessageFeatures.DETAILS,
             MessageFeatures.GET_REACTIONS,
@@ -984,14 +1013,18 @@ internal class ChatRepository(
     }
 
     suspend fun mutateMessage(chat: Chat, opcode: Int, body: Value.Object): Pair<SendState, Value?> =
-        sendLock.withLock {
+        mutateMessageGuarded(chat, opcode, body) { true }
+
+    suspend fun mutateMessageGuarded(
+        chat: Chat, opcode: Int, body: Value.Object, dispatchAllowed: () -> Boolean
+    ): Pair<SendState, Value?> = sendLock.withLock {
             val active = network
             if (active == null || stateFlow.value.connection != Connection.Ready ||
-                !chat.canWriteMessages() || active.state != ConnectionState.OPEN
+                !chat.canWriteMessages() || active.state != ConnectionState.OPEN || !dispatchAllowed()
             ) return@withLock SendState.REJECTED to null
             try {
                 runInterruptible(Dispatchers.IO) {
-                    if (network !== active || active.state != ConnectionState.OPEN)
+                    if (!dispatchAllowed() || network !== active || active.state != ConnectionState.OPEN)
                         return@runInterruptible SendState.REJECTED to null
                     val pending = active.request(opcode, body, 10000)
                     try {
@@ -1979,18 +2012,55 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun pinMessage(message: ConversationMessage?, notify: Boolean) {
-        val opened = conversationFlow.value ?: return
-        val chat = opened.chat
-        if (!chat.canWriteMessages() || message?.removed == true) return
-        val id = if (message == null) null else message.id.toBigIntegerOrNull() ?: return
+    fun pinMessage(intent: MessagePinIntent, notify: Boolean) {
+        val startingState = state.value
+        val chatId = intent.chatId.toBigIntegerOrNull() ?: return
+        val choiceId = intent.targetId.toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return
+        val expectedSession = startingState.sessionEpoch
+        val accountId = startingState.localAccountId
+
+        fun sameSession(screen: ChatScreen) =
+            screen.hasSnapshot && screen.connection == Connection.Ready &&
+                screen.localAccountId == accountId && screen.sessionEpoch == expectedSession
+
+        fun resolveLatest(): Pair<Chat, MessagePinResolution<ConversationMessage>>? {
+            val opened = conversationFlow.value ?: return null
+            val screen = state.value
+            if (opened.chat.id != intent.chatId || opened.status != ConversationStatus.Ready ||
+                (intent.operation == MessagePinOperation.Pin && opened.loadingOlder) ||
+                !sameSession(screen) || repository.hasObservedRemoval(intent.chatId, intent.targetId)
+            ) return null
+            val listed = screen.chats.singleOrNull { it.id == intent.chatId }?.takeIf { it.canWriteMessages() }
+                ?: return null
+            if (accountId != null && deletedArchive.snapshot.value.let { archive ->
+                    archive.owner == accountId && archive.rows.any { it.chatId == intent.chatId && it.messageId == intent.targetId }
+                }) return null
+            val resolution = intent.resolve(listed.id, listed.pinnedMessage?.id, opened.messages,
+                ConversationMessage::id, ConversationMessage::removed) ?: return null
+            return listed to resolution
+        }
+
+        val (chat, resolved) = resolveLatest() ?: return
+        val id = choiceId.takeIf { resolved is MessagePinResolution.Pin }
+        val pinBeforeDispatch = chat.pinnedMessage
         operate("pin:${chat.id}") {
-            val (result) = repository.mutateMessage(chat, ChatTools.PIN, ChatTools.pinRequest(chat.id.toBigInteger(), id, notify))
+            val (result) = repository.mutateMessageGuarded(
+                chat, ChatTools.PIN, ChatTools.pinRequest(chatId, id, id != null && notify)
+            ) { resolveLatest() != null }
             if (result == SendState.ACCEPTED) {
-                val pin = message?.let { MessagePin(it.id, it.quoteText()) }
-                repository.changePin(chat.id, pin)
-                conversationFlow.update { state ->
-                    if (state?.chat?.id == chat.id) state.copy(chat = state.chat.copy(pinnedMessage = pin)) else state
+                // A delete, edit, or newer pin can arrive while awaiting the acknowledgement.
+                val (latestChat, latest) = resolveLatest() ?: return@operate result
+                if (latestChat.pinnedMessage != pinBeforeDispatch) return@operate result
+                val pin = when (latest) {
+                    is MessagePinResolution.Pin -> MessagePin(latest.message.id, latest.message.quoteText())
+                    MessagePinResolution.Unpin -> null
+                }
+                if (repository.changePinIfCurrent(chat.id, pinBeforeDispatch, expectedSession, accountId, pin)) {
+                    conversationFlow.update { opened ->
+                        if (opened?.chat?.id == chat.id && opened.chat.pinnedMessage == pinBeforeDispatch)
+                            opened.copy(chat = opened.chat.copy(pinnedMessage = pin))
+                        else opened
+                    }
                 }
             }
             result

@@ -102,7 +102,7 @@ internal fun ConversationScreen(
     onReact: (ConversationMessage, String) -> Unit,
     onSendSticker: (Sticker) -> Unit,
     onMarks: (List<TextMark>) -> Unit,
-    onPin: (ConversationMessage?, Boolean) -> Unit,
+    onPin: (MessagePinIntent, Boolean) -> Unit,
     onOptions: (mica.network.Delivery) -> Unit,
     pollSubmission: PollSubmission,
     pollDraftAvailable: Boolean,
@@ -134,8 +134,7 @@ internal fun ConversationScreen(
     }
     val pollEditorState = key(state.chat.id) { rememberSaveable { mutableStateOf(false) } }
     var pollEditor by pollEditorState
-    var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
-    var unpin by remember(state.chat.id) { mutableStateOf(false) }
+    var pendingPin by remember(state.chat.id) { mutableStateOf<MessagePinIntent?>(null) }
     val draftKey = state.chat.id to state.editing?.id
     var menuField by remember(draftKey) { mutableStateOf<TextFieldValue?>(null) }
     var directStickerPicker by remember(draftKey) { mutableStateOf<DirectStickerPicker?>(null) }
@@ -162,11 +161,33 @@ internal fun ConversationScreen(
     LaunchedEffect(state.chat.id, screenActive, archivedMode, state.sending) {
         if (screenActive && archivedMode && !state.sending) onCancelMode()
     }
-    LaunchedEffect(archivedForChat, details?.id, pinTarget?.id, state.chat.pinnedMessage?.id, auxiliaryLookup) {
+    LaunchedEffect(archivedForChat, details?.id, auxiliaryLookup) {
         if (details?.id in archivedForChat) details = null
-        if (pinTarget?.id in archivedForChat) pinTarget = null
-        if (state.chat.pinnedMessage?.id in archivedForChat) unpin = false
         if (auxiliaryLookup in archivedForChat) auxiliaryLookup = null
+    }
+    val pinId = state.chat.pinnedMessage?.id
+    val validatePin by rememberUpdatedState<(MessagePinIntent) -> Boolean>({ intent ->
+        screenActive && intent.targetId !in archivedForChat &&
+            intent.resolve(state.chat.id, pinId, canonicalPresentation, ConversationMessage::id,
+                ConversationMessage::removed) != null
+    })
+    val requestedPin = pendingPin
+    val visiblePin = requestedPin?.takeIf(validatePin)
+    if (requestedPin != null && visiblePin == null) SideEffect {
+        if (pendingPin === requestedPin) pendingPin = null
+    }
+    val canConfirmPin by rememberUpdatedState(canReact)
+    val latestPinAction by rememberUpdatedState(onPin)
+    fun openPin(intent: MessagePinIntent) {
+        if (canConfirmPin && validatePin(intent)) pendingPin = intent
+    }
+    fun closePin(intent: MessagePinIntent) {
+        if (pendingPin === intent) pendingPin = null
+    }
+    fun confirmPin(intent: MessagePinIntent, notify: Boolean) {
+        if (pendingPin !== intent) return
+        closePin(intent)
+        if (canConfirmPin && validatePin(intent)) latestPinAction(intent, notify)
     }
     val context = LocalContext.current
     val player = rememberChatPlayer(state.chat, catalog, screenActive)
@@ -253,13 +274,12 @@ internal fun ConversationScreen(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val hasActions = textSelection != null || menuMessage != null || details != null || directStickerPicker != null ||
-        deleting.isNotEmpty() || pinTarget != null || unpin
+        deleting.isNotEmpty() || visiblePin != null
     fun clearActions() {
         textSelection = null
         menuId = null
         details = null
-        pinTarget = null
-        unpin = false
+        pendingPin = null
         menuField = null
         directStickerPicker = null
         deletingIds = emptySet()
@@ -639,7 +659,10 @@ internal fun ConversationScreen(
                         }
                     }.padding(vertical = 10.dp), style = uiStyle(color = Palette.ink, fontSize = 14.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (canReact) IconControl(Symbol.Close, "Открепить сообщение") { clearActions(); unpin = true }
+                    if (canReact) IconControl(Symbol.Close, "Открепить сообщение") {
+                        clearActions()
+                        openPin(MessagePinIntent(state.chat.id, pin.id, MessagePinOperation.Unpin))
+                    }
                 }
             }
 
@@ -831,15 +854,14 @@ internal fun ConversationScreen(
             }
 
             details?.takeUnless { it.id in archivedForChat }?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
-            if ((pinTarget != null && pinTarget?.id !in archivedForChat) ||
-                (unpin && state.chat.pinnedMessage?.id !in archivedForChat)) {
-                val dismiss = { pinTarget = null; unpin = false }
-                ActionPanel(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", dismiss) {
+            visiblePin?.let { intent ->
+                val unpin = intent.operation == MessagePinOperation.Unpin
+                ActionPanel(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", { closePin(intent) }) {
                     BasicText("Изменение видно участникам чата.", style = uiStyle(color = Palette.muted))
-                    if (unpin) MessageActionText("Открепить", { onPin(null, false); dismiss() }, enabled = canReact)
+                    if (unpin) MessageActionText("Открепить", { confirmPin(intent, false) }, enabled = canReact)
                     else {
-                        MessageActionText("Закрепить без уведомления", { onPin(pinTarget, false); dismiss() }, enabled = canReact)
-                        MessageActionText("Закрепить и уведомить", { onPin(pinTarget, true); dismiss() }, enabled = canReact)
+                        MessageActionText("Закрепить без уведомления", { confirmPin(intent, false) }, enabled = canReact)
+                        MessageActionText("Закрепить и уведомить", { confirmPin(intent, true) }, enabled = canReact)
                     }
                 }
             }
@@ -862,13 +884,15 @@ internal fun ConversationScreen(
                 val favorite = remember(destinationChats, state.chat.isSelf) {
                     if (state.chat.isSelf) null else destinationChats.singleOrNull { it.isSelf && it.canWriteMessages() }
                 }
+                val messageIsPinned = pinId == message.id
                 MessageContextMenu(
                     rights, reactions = message.extras.reactions,
                     onReact = if (canReact) { emoji -> onReact(message, emoji) } else null,
                     onDetails = { details = message },
-                    pinned = state.chat.pinnedMessage?.id == message.id,
+                    pinned = messageIsPinned,
                     onPin = if (canReact) {{
-                        if (state.chat.pinnedMessage?.id == message.id) unpin = true else pinTarget = message
+                        val operation = if (messageIsPinned) MessagePinOperation.Unpin else MessagePinOperation.Pin
+                        openPin(MessagePinIntent(state.chat.id, message.id, operation))
                     }} else null,
                     onPack = message.extras.sticker?.setId?.let { id ->
                         { directStickerPicker = DirectStickerPicker(id, fieldAtMenuOpen) }
