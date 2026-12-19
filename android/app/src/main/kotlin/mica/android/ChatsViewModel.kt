@@ -34,6 +34,12 @@ internal enum class Connection(val title: String) {
     Reconnecting("Переподключение…"), Offline("Нет соединения"), Failed("Ошибка соединения"), Ready(MicaApplication.NAME)
 }
 
+internal fun ConversationStatus?.attachmentPickerHistory(): AttachmentPickerHistory = when (this) {
+    ConversationStatus.Ready -> AttachmentPickerHistory.Ready
+    ConversationStatus.Error -> AttachmentPickerHistory.Failed
+    ConversationStatus.Loading, null -> AttachmentPickerHistory.Unavailable
+}
+
 internal enum class AuthForm { Phone, Code, Password }
 internal data class Chat(
     val id: String,
@@ -2626,6 +2632,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
     private val preparingAttachments = AttachmentPreparationSlot()
     private var attachmentPreparationJob: Job? = null
+    private val attachmentPickerLifetime = UUID.randomUUID().toString()
 
     private val preparingAttachmentChatsFlow =
         kotlinx.coroutines.flow.MutableStateFlow<
@@ -2635,6 +2642,14 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     val preparingAttachmentChats:
         kotlinx.coroutines.flow.StateFlow<Set<String>>
         get() = preparingAttachmentChatsFlow
+
+    fun attachmentPickerScope(): AttachmentPickerScope? {
+        val opened = conversationFlow.value ?: return null
+        val screen = state.value
+        if (!screen.hasSnapshot || screen.connection == Connection.AuthorizationRequired || !opened.chat.canWriteMessages())
+            return null
+        return AttachmentPickerScope(attachmentPickerLifetime, screen.localAccountId, opened.chat.id, conversationGeneration)
+    }
 
     private fun retireAttachmentPreparation() {
         if (!preparingAttachments.retire()) return
@@ -2649,21 +2664,29 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         chatId: String,
         uris: List<android.net.Uri>,
         type: OutgoingAttachmentType,
-        replaceExisting: Boolean = false
-    ) {
+        replaceExisting: Boolean = false,
+        pickerRequest: AttachmentPickerRequest? = null,
+        expectedExistingIds: Set<String>? = null
+    ): Boolean {
 
         val opened =
-            conversationFlow.value ?: return
+            conversationFlow.value ?: return false
 
-        if (
-            opened.chat.id != chatId ||
-            opened.status != ConversationStatus.Ready ||
-            uris.isEmpty()
-        ) return
+        val replacementIds = expectedExistingIds?.toSet()
+        fun replacementStillExact() = !replaceExisting || matchesAttachmentReplacement(replacementIds,
+            outgoingAttachmentsFlow.value[chatId].orEmpty().mapTo(hashSetOf()) { it.id })
+        if (opened.chat.id != chatId || uris.isEmpty() || !replacementStillExact()) return false
+        if (pickerRequest == null) {
+            if (opened.status != ConversationStatus.Ready) return false
+        } else {
+            if (opened.sending || opened.editing != null || opened.sendUnconfirmed ||
+                !pickerRequest.canStageLocally(attachmentPickerScope(), type, opened.status.attachmentPickerHistory())) return false
+        }
 
-        val attempt = preparingAttachments.begin(chatId, conversationGeneration) ?: return
+        val attempt = preparingAttachments.begin(chatId, conversationGeneration) ?: return false
         preparingAttachmentChatsFlow.value = setOf(chatId)
-        fun canPublish() = preparingAttachments.canPublish(attempt, conversationFlow.value?.chat?.id, conversationGeneration)
+        fun canPublish() = preparingAttachments.canPublish(attempt, conversationFlow.value?.chat?.id, conversationGeneration) &&
+            (pickerRequest == null || pickerRequest.matches(attachmentPickerScope(), type)) && replacementStillExact()
 
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
 
@@ -2746,7 +2769,11 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                         "rejected=${result.rejected} alreadyAttached=${result.alreadyAttached}"
                 )
 
-                result.feedback()?.let(::actionNotice)
+                val feedback = result.feedback()
+                if (pickerRequest != null && result.attachments.isNotEmpty() &&
+                    conversationFlow.value?.status == ConversationStatus.Error) {
+                    actionNotice((feedback ?: "Вложения добавлены.") + " Обновите историю, чтобы продолжить.")
+                } else feedback?.let(::actionNotice)
 
             } catch (error: CancellationException) {
 
@@ -2770,10 +2797,14 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             }
         }
         attachmentPreparationJob = job
-        if (!job.start() && preparingAttachments.finish(attempt)) {
-            attachmentPreparationJob = null
-            preparingAttachmentChatsFlow.value = emptySet()
+        if (!job.start()) {
+            if (preparingAttachments.finish(attempt)) {
+                attachmentPreparationJob = null
+                preparingAttachmentChatsFlow.value = emptySet()
+            }
+            return false
         }
+        return true
     }
 
     override fun onCleared() {
@@ -3641,7 +3672,12 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun retryHistory() {
-        conversationFlow.value?.chat?.let(::openChat)
+        val chat = conversationFlow.value?.chat ?: return
+        if (chat.id in preparingAttachments) {
+            actionNotice("Дождитесь подготовки вложений или выйдите из чата, чтобы отменить её.")
+            return
+        }
+        openChat(chat)
     }
 
     fun closeChat() {

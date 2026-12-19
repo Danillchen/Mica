@@ -163,26 +163,33 @@ class MainActivity : ComponentActivity() {
         val request = pendingAttachmentPicker ?: return
         if (request.type != type) return
         pendingAttachmentPicker = null
-        val chatId = request.resultChat(model.conversation.value?.chat?.id) ?: return
-        if (uris.isNotEmpty()) confirmOutgoingSelection(chatId, type, uris)
+        if (uris.isEmpty()) return
+        if (!request.matches(model.attachmentPickerScope(), type)) {
+            Toast.makeText(this, "Файлы не добавлены: исходный чат больше не открыт.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        confirmOutgoingSelection(request.scope.chatId, type, uris, request)
     }
 
     private fun confirmOutgoingSelection(
         chatId: String,
         type: OutgoingAttachmentType,
-        uris: List<android.net.Uri>
+        uris: List<android.net.Uri>,
+        pickerRequest: AttachmentPickerRequest? = null
     ) {
         if (model.conversation.value?.chat?.id != chatId || uris.isEmpty()) return
         val replacement = attachmentGallery.replacement
-        replacement.discardOtherChat(chatId)
+        replacement.discardOtherChat(chatId, model.attachmentPickerScope())
         if (replacement.forChat(chatId) != null) return
         val existing = model.outgoingAttachments.value[chatId].orEmpty()
         val replacing = requiresAttachmentReplacement(existing.map { it.type }, type)
         if (!replacing) {
-            model.prepareOutgoingAttachments(chatId, uris, type)
+            val began = model.prepareOutgoingAttachments(chatId, uris, type, pickerRequest = pickerRequest)
+            if (!began && pickerRequest != null)
+                Toast.makeText(this, "Не удалось добавить файлы. Выберите их ещё раз.", Toast.LENGTH_SHORT).show()
             return
         }
-        if (replacement.propose(chatId, type, uris, existing.mapTo(hashSetOf()) { it.id })) {
+        if (replacement.propose(chatId, type, uris, existing.mapTo(hashSetOf()) { it.id }, pickerRequest?.scope)) {
             syncAttachmentReplacementDialog()
         }
     }
@@ -190,7 +197,7 @@ class MainActivity : ComponentActivity() {
     private fun syncAttachmentReplacementDialog() {
         val chatId = model.conversation.value?.chat?.id
         val replacement = attachmentGallery.replacement
-        replacement.discardOtherChat(chatId)
+        replacement.discardOtherChat(chatId, model.attachmentPickerScope())
         val proposal = replacement.forChat(chatId)
         if (displayedReplacement !== proposal) dismissAttachmentReplacementWindow()
         if (proposal == null || attachmentReplacementDialog != null || isFinishing || isDestroyed ||
@@ -230,17 +237,29 @@ class MainActivity : ComponentActivity() {
                 if (displayedReplacement !== proposal) return@setOnClickListener
                 val current = model.conversation.value
                 val currentChatId = current?.chat?.id
+                val currentPickerScope = model.attachmentPickerScope()
+                if (proposal.pickerScope != null && proposal.pickerScope != currentPickerScope) {
+                    replacement.cancel(proposal)
+                    dismissAttachmentReplacementWindow()
+                    return@setOnClickListener
+                }
                 val currentIds = model.outgoingAttachments.value[proposal.chatId].orEmpty().mapTo(hashSetOf()) { it.id }
-                if (currentChatId == proposal.chatId && currentIds == proposal.existingIds &&
-                    (current?.status != ConversationStatus.Ready || proposal.chatId in model.preparingAttachmentChats.value)
+                if (currentChatId == proposal.chatId && matchesAttachmentReplacement(proposal.existingIds, currentIds) &&
+                    (!proposal.canPrepare(currentPickerScope, current?.status.attachmentPickerHistory()) ||
+                        proposal.chatId in model.preparingAttachmentChats.value)
                 ) {
                     Toast.makeText(this@MainActivity, "Дождитесь загрузки и попробуйте ещё раз.", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val confirmed = replacement.confirm(proposal, currentChatId, currentIds)
+                val confirmed = replacement.confirm(proposal, currentChatId, currentIds, currentPickerScope)
                 dismissAttachmentReplacementWindow()
                 if (confirmed != null) {
-                    model.prepareOutgoingAttachments(confirmed.chatId, confirmed.selected, confirmed.type, replaceExisting = true)
+                    val picker = confirmed.pickerScope?.let { AttachmentPickerRequest(it, confirmed.type) }
+                    val began = model.prepareOutgoingAttachments(confirmed.chatId, confirmed.selected, confirmed.type,
+                        replaceExisting = true, pickerRequest = picker, expectedExistingIds = confirmed.existingIds)
+                    if (!began && picker != null)
+                        Toast.makeText(this@MainActivity, "Не удалось заменить вложения. Выберите файлы ещё раз.",
+                            Toast.LENGTH_SHORT).show()
                 } else if (currentChatId == proposal.chatId && currentIds != proposal.existingIds) {
                     Toast.makeText(this@MainActivity, "Вложения изменились. Выберите новые файлы ещё раз.", Toast.LENGTH_SHORT).show()
                 }
@@ -258,18 +277,18 @@ class MainActivity : ComponentActivity() {
         dialog.dismiss()
     }
 
-    private fun selectOutgoingAttachments(chatId: String, type: OutgoingAttachmentType) {
-        val existing = model.outgoingAttachments.value[chatId].orEmpty()
+    private fun selectOutgoingAttachments(scope: AttachmentPickerScope, type: OutgoingAttachmentType) {
+        val existing = model.outgoingAttachments.value[scope.chatId].orEmpty()
         val replacing = requiresAttachmentReplacement(existing.map { it.type }, type)
         if (attachmentSlots(existing.size, replacing) == 0) {
             Toast.makeText(this, "Максимум 10 вложений", Toast.LENGTH_SHORT).show()
             return
         }
-        launchOutgoingAttachmentPicker(chatId, type)
+        launchOutgoingAttachmentPicker(scope, type)
     }
 
     private fun launchOutgoingAttachmentPicker(
-        chatId: String,
+        scope: AttachmentPickerScope,
         type: OutgoingAttachmentType
     ) {
 
@@ -277,12 +296,12 @@ class MainActivity : ComponentActivity() {
             galleryPermissionPending ||
             exportingFile ||
             pendingAttachmentPicker != null ||
-            attachmentGallery.replacement.forChat(chatId) != null ||
+            attachmentGallery.replacement.forChat(scope.chatId) != null ||
             type == OutgoingAttachmentType.Voice ||
-            model.conversation.value?.chat?.id != chatId
+            model.attachmentPickerScope() != scope
         ) return
 
-        pendingAttachmentPicker = AttachmentPickerRequest(chatId, type)
+        pendingAttachmentPicker = AttachmentPickerRequest(scope, type)
 
         try {
 
@@ -466,7 +485,7 @@ class MainActivity : ComponentActivity() {
                 model.preparingAttachmentChats
                     .collectAsStateWithLifecycle()
             val navigationState = rememberSaveableStateHolder()
-            LaunchedEffect(conversation?.chat?.id) {
+            LaunchedEffect(conversation?.chat?.id, model.deliveryConversationInstance, screen.localAccountId) {
                 attachmentGallery.keepOnly(conversation?.chat?.id)
                 syncAttachmentReplacementDialog()
             }
@@ -534,6 +553,7 @@ class MainActivity : ComponentActivity() {
                             val composerScope = active.composerScope(deliveryInstance)
                             val replyTarget = active.reply?.let { ReplyTargetIntent(active.chat.id, it.id) }
                             val deleteScope = model.renderedDeleteScope(active, deliveryAccountId, screen.sessionEpoch)
+                            val pickerScope = model.attachmentPickerScope()?.takeIf { model.conversation.value === active }
                             ConversationScreen(
                                 state = active,
                                 deliveryAccountId = deliveryAccountId,
@@ -589,16 +609,7 @@ class MainActivity : ComponentActivity() {
                                     confirmOutgoingSelection(active.chat.id, OutgoingAttachmentType.Photo, uris)
                                 },
                                 onSelectAttachment = { type ->
-
-                                    if (
-                                        opened?.chat?.id ==
-                                            active.chat.id
-                                    ) {
-                                        selectOutgoingAttachments(
-                                            chatId = active.chat.id,
-                                            type = type
-                                        )
-                                    }
+                                    pickerScope?.let { selectOutgoingAttachments(it, type) }
                                 },
                                 onVoiceReady = { clip -> model.stageVoice(active.chat.id, clip) },
                                 outgoingAttachments =
