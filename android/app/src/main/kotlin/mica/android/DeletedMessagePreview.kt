@@ -63,6 +63,10 @@ internal class DeletedMessagePreview(
         markTerminal(key)
     }
 
+    /** Unknown and locally discarded confirmed IDs also block attachment retention on replay. */
+    fun isTerminal(chatId: String, messageId: String): Boolean =
+        !acceptingNew || removed.size >= maxTombstones || MessageKey(chatId, messageId) in removed
+
     fun textFor(chatId: String, messageId: String): String? =
         if (enabled) previews[MessageKey(chatId, messageId)] else null
 

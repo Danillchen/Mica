@@ -52,7 +52,8 @@ internal fun ToolInput(text: String, hint: String, max: Int, update: (String) ->
 internal fun MessageLookup(
     state: ConversationState, catalog: MessageCatalog, delayed: Boolean, pinnedId: String?,
     jump: (String) -> Unit, close: () -> Unit,
-    localQuery: String = "", onLocalQueryChange: (String) -> Unit = {}
+    localQuery: String = "", onLocalQueryChange: (String) -> Unit = {},
+    hiddenMessageIds: Set<String> = emptySet()
 ) {
     var hits by remember { mutableStateOf<List<MessageHit>?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -84,7 +85,9 @@ internal fun MessageLookup(
         }
         if (loading) MicaLoadingIndicator(diameter = 22.dp)
         if (failed) MessageActionText("Не удалось загрузить · Повторить", { attempt++ })
-        val list = remember(local, hits) { (local + hits.orEmpty()).distinctBy { it.id } }
+        val list = remember(local, hits, hiddenMessageIds) {
+            (local + hits.orEmpty()).filterNot { it.id in hiddenMessageIds }.distinctBy { it.id }
+        }
         val loadedIds = remember(state.messages) { state.messages.mapTo(hashSetOf()) { it.id } }
         if (list.isEmpty() && !loading && !failed && (query.isNotBlank() || !normal))
             BasicText(if (delayed) "Нет отложенных сообщений" else "Ничего не найдено", style = uiStyle(color = Palette.muted))

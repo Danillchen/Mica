@@ -70,7 +70,8 @@ internal fun ConversationScreen(
     onMessageViewed: (String, String) -> Unit,
     onFileDownload: (String, ChatAttachment.File) -> Unit,
     ghostMode: Boolean,
-    deletedMessagePreviews: Map<String, String>,
+    deletedMessagePreviews: Map<String, ArchivedDeletedMessage>,
+    onArchivedAttachment: (String, ArchivedDeletedAttachment) -> Unit,
     screenActive: Boolean,
     onAcknowledgeUnconfirmed: () -> Unit,
     galleryAccess: GalleryAccess,
@@ -136,9 +137,30 @@ internal fun ConversationScreen(
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     var forwardIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     var deletingIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
+    val archivedForChat = remember(state.chat.id, deletedMessagePreviews) {
+        deletedMessagePreviews.filter { (id, archive) -> id == archive.messageId && archive.chatId == state.chat.id }
+    }
+    val canonicalPresentation = remember(state.messages, archivedForChat) {
+        redactCanonicalArchiveMatches(state.messages, archivedForChat.keys, ConversationMessage::id) {
+            deletedTombstone(it.id, it.time)
+        }
+    }
+    val lookupState = remember(state, canonicalPresentation) {
+        if (canonicalPresentation === state.messages) state else state.copy(messages = canonicalPresentation)
+    }
+    val archivedMode = state.editing?.id in archivedForChat || state.reply?.id in archivedForChat
+    LaunchedEffect(state.chat.id, screenActive, archivedMode, state.sending) {
+        if (screenActive && archivedMode && !state.sending) onCancelMode()
+    }
+    LaunchedEffect(archivedForChat, details?.id, pinTarget?.id, state.chat.pinnedMessage?.id, auxiliaryLookup) {
+        if (details?.id in archivedForChat) details = null
+        if (pinTarget?.id in archivedForChat) pinTarget = null
+        if (state.chat.pinnedMessage?.id in archivedForChat) unpin = false
+        if (auxiliaryLookup in archivedForChat) auxiliaryLookup = null
+    }
     val context = LocalContext.current
     val player = rememberChatPlayer(state.chat, catalog, screenActive)
-    LaunchedEffect(player, state.messages) { player.reconcile(state.messages) }
+    LaunchedEffect(player, canonicalPresentation) { player.reconcile(canonicalPresentation) }
     VideoOverlay(player)
     val draftKey = state.chat.id to state.editing?.id
     // The edit field must not replace the ordinary draft's live cursor or selection.
@@ -167,11 +189,11 @@ internal fun ConversationScreen(
     val requestedForward = forwardIds
     val requestedDelete = deletingIds
     fun resolveSelection(ids: Set<String>) = resolveConversationSelection(
-        ids, state.messages, confirmsMissingMessages, ConversationMessage::id, ConversationMessage::removed
+        ids, canonicalPresentation, confirmsMissingMessages, ConversationMessage::id, ConversationMessage::removed
     )
-    val selection = remember(state.messages, requestedSelection, confirmsMissingMessages) { resolveSelection(requestedSelection) }
-    val forwardSelection = remember(state.messages, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
-    val deleteSelection = remember(state.messages, requestedDelete, confirmsMissingMessages) { resolveSelection(requestedDelete) }
+    val selection = remember(canonicalPresentation, requestedSelection, confirmsMissingMessages) { resolveSelection(requestedSelection) }
+    val forwardSelection = remember(canonicalPresentation, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
+    val deleteSelection = remember(canonicalPresentation, requestedDelete, confirmsMissingMessages) { resolveSelection(requestedDelete) }
     val selected = if (timelineReady && screenActive) selection.visible else emptyList()
     // A confirmation applies to the original set, never silently to a smaller set after a deletion.
     val forward = if (timelineReady && screenActive) forwardSelection.completeActionTargets(requestedForward).orEmpty()
@@ -188,8 +210,8 @@ internal fun ConversationScreen(
             deletingIds = emptySet()
     }
     val selectedRights = remember(state.chat, selected) { selected.map { messageActionRights(state.chat, it) } }
-    val menuMessage = remember(state.messages, menuId) {
-        menuId?.let { id -> state.messages.firstOrNull { it.id == id && !it.removed } }
+    val menuMessage = remember(canonicalPresentation, menuId) {
+        menuId?.let { id -> canonicalPresentation.firstOrNull { it.id == id && !it.removed } }
     }
     val transfers = remember(fileTransfers, state.chat.id) {
         fileTransfers.entries.asSequence().filter { it.key.chatId == state.chat.id }
@@ -233,8 +255,19 @@ internal fun ConversationScreen(
 
     val listState = rememberLazyListState()
     // The newest message anchors the bottom even while the IME or action panel resizes the viewport.
-    val timeline = remember(state.messages) { state.messages.asReversed() }
+    val timeline = remember(canonicalPresentation, archivedForChat) {
+        val archiveRows = archivedForChat.values.map { archive -> deletedTombstone(archive.messageId, archive.time) }
+        mergeDeletedArchiveTimeline(
+            canonicalPresentation.asReversed(), archiveRows, ConversationMessage::id, ConversationMessage::time
+        )
+    }
     val latestTimeline by rememberUpdatedState(timeline)
+    val latestCanonicalMessages by rememberUpdatedState(state.messages)
+    val latestCanonicalPresentation by rememberUpdatedState(canonicalPresentation)
+    val oldestCanonicalIndex by rememberUpdatedState(remember(state.messages, timeline) {
+        val oldestId = state.messages.firstOrNull()?.id
+        timeline.indexOfLast { it.id == oldestId }
+    })
     val calendar = rememberConversationCalendar(screenActive && timeline.isNotEmpty())
     val group = state.chat.kind == mica.network.ChatKind.GROUP
     val scope = rememberCoroutineScope()
@@ -242,7 +275,7 @@ internal fun ConversationScreen(
     var highlightedJump by remember(state.chat.id) { mutableStateOf<TimelineMessageJump?>(null) }
 
     fun jumpToMessage(id: String) {
-        if (!screenActive) return
+        if (!screenActive || id in archivedForChat) return
         highlightedJump = null
         if (latestTimeline.any { it.id == id && !it.removed }) {
             pendingJump = TimelineMessageJump(state.chat.id, id)
@@ -315,20 +348,21 @@ internal fun ConversationScreen(
         if (localQuery != null) {
             key(state.chat.id, "local-message-search") {
                 MessageLookup(
-                    state, catalog, delayed = false, pinnedId = null, jump = ::jumpToMessage,
-                    close = { localSearch = LocalMessageSearch.Closed },
-                    localQuery = localQuery, onLocalQueryChange = { localSearch = localSearch.withQuery(it) }
+                    lookupState, catalog, delayed = false, pinnedId = null, jump = ::jumpToMessage,
+                    close = { localSearch = LocalMessageSearch.Closed }, localQuery = localQuery,
+                    onLocalQueryChange = { localSearch = localSearch.withQuery(it) }, hiddenMessageIds = archivedForChat.keys
                 )
             }
-        } else auxiliaryLookup?.let { pane ->
+        } else auxiliaryLookup?.takeUnless { it in archivedForChat }?.let { pane ->
             key(state.chat.id, pane) {
-                MessageLookup(state, catalog, pane == "delayed", pane.takeUnless { it == "delayed" },
-                    ::jumpToMessage, { auxiliaryLookup = null })
+                MessageLookup(lookupState, catalog, pane == "delayed", pane.takeUnless { it == "delayed" },
+                    ::jumpToMessage, { auxiliaryLookup = null }, hiddenMessageIds = archivedForChat.keys)
             }
         }
     }
     fun copyMessages(messages: List<ConversationMessage>) {
-        val text = messages.mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
+        val text = messages.asSequence().filter { !it.removed && it.id !in archivedForChat }
+            .mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
         if (text.isNotEmpty()) {
             val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", text))
@@ -336,7 +370,7 @@ internal fun ConversationScreen(
     }
 
     fun currentSelection(ids: Set<String>) = resolveConversationSelection(
-        ids, latestTimeline.asReversed(), false, ConversationMessage::id, ConversationMessage::removed
+        ids, latestCanonicalPresentation, false, ConversationMessage::id, ConversationMessage::removed
     )
 
     fun toggleSelected(id: String) {
@@ -450,7 +484,7 @@ internal fun ConversationScreen(
     var awaitingOlderLoad by remember(state.chat.id) { mutableStateOf(false) }
     fun requestOlderHistory(boundary: String, explicit: Boolean = false) {
         val next = nextOlderHistoryBoundary(
-            canLoad, latestTimeline.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit
+            canLoad, latestCanonicalMessages.firstOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit
         )
         if (boundary != next) return
         requestedOlderBoundary = boundary
@@ -470,20 +504,28 @@ internal fun ConversationScreen(
         derivedStateOf {
             val timelineNow = latestTimeline
             val boundary = nextOlderHistoryBoundary(
-                canLoad, timelineNow.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit = true
+                canLoad, latestCanonicalMessages.firstOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit = true
             )
-            val oldestMeasured = listState.layoutInfo.visibleItemsInfo
-                .firstOrNull { it.index == timelineNow.lastIndex }?.key
-            shouldShowOlderHistoryAction(boundary, oldestMeasured, listState.canScrollForward, listState.isScrollInProgress)
+            // The oldest displayed row can be archived; don't use its ID as the history cursor.
+            val measuredAtEnd = listState.layoutInfo.visibleItemsInfo.any {
+                it.index == timelineNow.lastIndex && it.key == timelineNow.lastOrNull()?.id
+            }
+            shouldShowOlderHistoryAction(
+                boundary, boundary.takeIf { measuredAtEnd }, listState.canScrollForward, listState.isScrollInProgress
+            )
         }
     }
     LaunchedEffect(state.chat.id) {
         snapshotFlow {
             val layout = listState.layoutInfo
-            val oldestVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            if (listState.isScrollInProgress && listState.lastScrolledForward &&
-                oldestVisible >= 0 && layout.totalItemsCount - oldestVisible <= 21) {
-                nextOlderHistoryBoundary(canLoad, latestTimeline.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad)
+            val oldest = layout.visibleItemsInfo.lastOrNull()
+            val oldestVisible = oldest?.index ?: -1
+            if (listState.isScrollInProgress && listState.lastScrolledForward && oldestVisible >= 0 &&
+                oldestCanonicalIndex >= 0 && oldestVisible >= oldestCanonicalIndex - 20 &&
+                latestTimeline.getOrNull(oldestVisible)?.id == oldest?.key) {
+                nextOlderHistoryBoundary(
+                    canLoad, latestCanonicalMessages.firstOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad
+                )
             } else null
         }.collect { boundary -> if (boundary != null) requestOlderHistory(boundary) }
     }
@@ -544,7 +586,7 @@ internal fun ConversationScreen(
                     DividerLine()
                 }
             }
-            state.chat.pinnedMessage?.let { pin ->
+            state.chat.pinnedMessage?.takeUnless { it.id in archivedForChat }?.let { pin ->
                 Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     BasicText("Закреплено · ${pin.text}", Modifier.weight(1f).clickable(enabled = screenActive) {
@@ -614,7 +656,7 @@ internal fun ConversationScreen(
                     }
 
                     ConversationStatus.Ready -> {
-                        if (state.messages.isEmpty()) {
+                        if (timeline.isEmpty()) {
                             BasicText(
                                 "Нет сообщений",
                                 modifier = Modifier.align(Alignment.Center),
@@ -650,7 +692,7 @@ internal fun ConversationScreen(
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
                                             message = message, chat = state.chat, catalog = catalog, player = player,
-                                            deletedPreview = deletedMessagePreviews[message.id].takeIf {
+                                            deletedArchive = archivedForChat[message.id].takeIf {
                                                 message.removed && !message.outgoing
                                             },
                                             zone = zone,
@@ -664,7 +706,8 @@ internal fun ConversationScreen(
                                             sourceName = message.link?.senderId?.toString()?.let { id ->
                                                 state.chat.members[id]?.takeIf(String::isNotBlank) ?: profiles[id]?.name
                                             },
-                                            onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
+                                            onReact = if (canReact && selected.isEmpty() && !message.removed)
+                                                { emoji -> onReact(message, emoji) } else null,
                                             onDetails = { clearActions(); details = message },
                                             selected = !message.removed &&
                                                 (message.id in selection.visibleIds || menuMessage?.id == message.id),
@@ -690,8 +733,12 @@ internal fun ConversationScreen(
                                                     (it.chatId == null || it.chatId.toString() == state.chat.id)
                                             }?.messageId?.toString()?.let { id -> { jumpToMessage(id) } },
                                             fileTransfers = transfers[message.id].orEmpty(),
-                                            onFileAction = if (screenActive && selected.isEmpty()) { attachment ->
+                                            onFileAction = if (screenActive && selected.isEmpty() && !message.removed) { attachment ->
                                                 onFileDownload(message.id, attachment)
+                                            } else null,
+                                            onSaveArchivedAttachment = if (screenActive && selected.isEmpty() &&
+                                                message.removed && !message.outgoing) { attachment ->
+                                                onArchivedAttachment(message.id, attachment)
                                             } else null
                                         )
                                     }
@@ -712,7 +759,7 @@ internal fun ConversationScreen(
                                             "Повторить загрузку", enabled = screenActive, click = onLoadOlder
                                         )
                                         else -> OlderHistoryButton("Загрузить более ранние сообщения") {
-                                            if (showOlderHistory) latestTimeline.lastOrNull()?.id?.let {
+                                            if (showOlderHistory) latestCanonicalMessages.firstOrNull()?.id?.let {
                                                 requestOlderHistory(it, explicit = true)
                                             }
                                         }
@@ -735,8 +782,9 @@ internal fun ConversationScreen(
                 }
             }
 
-            details?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
-            if (pinTarget != null || unpin) {
+            details?.takeUnless { it.id in archivedForChat }?.let { ReactionDetails(catalog, state.chat, it) { details = null } }
+            if ((pinTarget != null && pinTarget?.id !in archivedForChat) ||
+                (unpin && state.chat.pinnedMessage?.id !in archivedForChat)) {
                 val dismiss = { pinTarget = null; unpin = false }
                 ActionPanel(if (unpin) "Открепить сообщение?" else "Закрепить сообщение?", dismiss) {
                     BasicText("Изменение видно участникам чата.", style = uiStyle(color = Palette.muted))
@@ -781,7 +829,7 @@ internal fun ConversationScreen(
                 )
             }
             textSelection?.let { id ->
-                val message = state.messages.firstOrNull { it.id == id && !it.removed }
+                val message = canonicalPresentation.firstOrNull { it.id == id && !it.removed }
                 val content = message?.text
                 if (content == null) LaunchedEffect(id) { textSelection = null }
                 else ActionPanel("Выделить текст", { textSelection = null }) {
@@ -806,7 +854,7 @@ internal fun ConversationScreen(
                 }
             }
 
-            if (!hasActions && selected.isEmpty() &&
+            if (!hasActions && selected.isEmpty() && !archivedMode &&
                 state.status == ConversationStatus.Ready &&
                 state.chat.kind in setOf(
                     mica.network.ChatKind.DIALOG,
@@ -946,9 +994,9 @@ internal fun ConversationScreen(
                     microphone = outgoingAttachments.isEmpty() && state.chat.canWriteMessages() && !sheetOpen,
                     onVoiceReady = onVoiceReady, stopPlayback = player::stop,
                     chat = state.chat,
-                    members = remember(state.chat.members, state.messages, profiles, group) {
+                    members = remember(state.chat.members, canonicalPresentation, profiles, group) {
                         if (!group) emptyMap() else buildMap {
-                            for (item in state.messages.asReversed()) {
+                            for (item in canonicalPresentation.asReversed()) {
                                 val id = item.senderId ?: continue
                                 if (!item.outgoing && !item.removed) put(id, profiles[id]?.name.orEmpty())
                                 if (size >= 512) break
@@ -963,8 +1011,8 @@ internal fun ConversationScreen(
                     marks = state.marks,
                     onMarks = onMarks,
                     catalog = catalog,
-                    recent = remember(state.messages) {
-                        state.messages.asReversed().asSequence().mapNotNull { it.extras.sticker }
+                    recent = remember(canonicalPresentation) {
+                        canonicalPresentation.asReversed().asSequence().mapNotNull { it.extras.sticker }
                             .distinctBy { it.id }.take(40).toList()
                     },
                     onSendSticker = onSendSticker,
@@ -1017,11 +1065,15 @@ internal fun ConversationScreen(
     }
 }
 
+private fun deletedTombstone(id: String, time: Long?) = ConversationMessage(
+    id = id, senderId = null, time = time, text = null, outgoing = false, removed = true, hasAttachments = false
+)
+
 @Composable
 private fun ConversationBubble(
     player: ConversationPlayer,
     message: ConversationMessage,
-    deletedPreview: String?,
+    deletedArchive: ArchivedDeletedMessage?,
     chat: Chat,
     zone: ZoneId,
     catalog: MessageCatalog,
@@ -1040,7 +1092,8 @@ private fun ConversationBubble(
     onSwipeReply: (() -> Unit)?,
     onQuote: (() -> Unit)?,
     fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
-    onFileAction: ((ChatAttachment.File) -> Unit)? = null
+    onFileAction: ((ChatAttachment.File) -> Unit)? = null,
+    onSaveArchivedAttachment: ((ArchivedDeletedAttachment) -> Unit)? = null
 ) {
     val outgoing = message.outgoing
     val groupIncoming = chat.kind == mica.network.ChatKind.GROUP && !outgoing && !message.removed
@@ -1190,16 +1243,12 @@ private fun ConversationBubble(
                 }
             }
 
-            if (message.removed && deletedPreview != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    LineIcon(Symbol.Delete, 15.dp, Palette.muted)
-                    BasicText("Сообщение удалено", style = Type.metadata)
-                }
-                BasicText(deletedPreview, style = uiStyle(color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp))
+            if (message.removed && deletedArchive != null) {
+                DeletedArchiveContent(deletedArchive, onSaveArchivedAttachment)
             }
 
             val content = when {
-                message.removed && deletedPreview != null -> null
+                message.removed && deletedArchive != null -> null
                 message.removed ->
                     "Сообщение удалено"
 
@@ -1253,6 +1302,41 @@ private fun ConversationBubble(
 
             if (!message.removed && !selectionMode && message.extras.reactions.counts.isNotEmpty()) ReactionBar(message.extras.reactions, onReact, onDetails)
             if (!inlineTime && !voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.End).padding(top = 2.dp))
+        }
+    }
+}
+
+@Composable
+private fun DeletedArchiveContent(
+    archive: ArchivedDeletedMessage,
+    onSave: ((ArchivedDeletedAttachment) -> Unit)?
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            LineIcon(Symbol.Delete, 15.dp, Palette.muted)
+            BasicText("Сообщение удалено", style = Type.metadata)
+        }
+        archive.text?.takeIf(String::isNotBlank)?.let {
+            BasicText(it, style = uiStyle(color = Palette.ink, fontSize = 16.sp, lineHeight = 22.sp))
+        }
+        archive.attachments.forEach { attachment ->
+            val saveAction = if (onSave == null) Modifier else Modifier.clickable(
+                role = Role.Button, onClickLabel = "Сохранить копию"
+            ) { onSave(attachment) }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = Metrics.touch).clip(Metrics.compact)
+                    .background(Palette.panel).then(saveAction).padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LineIcon(Symbol.Attachment, 18.dp, Palette.muted)
+                Column(Modifier.weight(1f)) {
+                    BasicText(attachment.name, style = Type.label, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val size = AttachmentFileInfo.formatSize(attachment.size)
+                    BasicText(if (onSave == null) size else "$size · Сохранить…", style = Type.metadata)
+                }
+                if (onSave != null) LineIcon(Symbol.Down, 18.dp, Palette.ink)
+            }
         }
     }
 }

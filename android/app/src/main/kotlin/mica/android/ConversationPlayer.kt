@@ -102,14 +102,15 @@ internal class ConversationPlayer(
     }
 
     fun open(messageId: String, item: ChatAttachment) {
-        if (key == item.mediaKey(messageId) && error == null) {
+        val mediaKey = item.mediaKey(messageId)
+        if (key == mediaKey && error == null) {
             if (loading) stop() else toggle()
             return
         }
         stop()
         message = messageId
         attachment = item
-        key = item.mediaKey(messageId)
+        key = mediaKey
         video = item as? ChatAttachment.Video
         duration = item.durationMs()
         loading = true
@@ -119,7 +120,7 @@ internal class ConversationPlayer(
                 failed()
                 return@launch
             }
-            val media = PlaybackSource(context)
+            val media = PlaybackSource(context, CompletedPlaybackOriginals.request(chat.id, mediaKey))
             preparing = media
             var owned = false
             try {

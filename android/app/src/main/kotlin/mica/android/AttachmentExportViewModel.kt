@@ -3,6 +3,7 @@ package mica.android
 import android.app.Application
 import android.net.Uri
 import android.widget.Toast
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -14,7 +15,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class AttachmentExportViewModel(application: Application) : AndroidViewModel(application) {
-    private val request = AttachmentExportRequest<AttachmentFileLoader.DownloadedFile>()
+    internal data class Source(val downloaded: AttachmentFileLoader.DownloadedFile, val archiveGeneration: Long?)
+    private val request = AttachmentExportRequest<Source>()
     private var writer: Job? = null
     private var nextEpoch = 0L
     @Volatile private var exportEpoch: Long? = null
@@ -25,9 +27,10 @@ internal class AttachmentExportViewModel(application: Application) : AndroidView
 
     fun keepsSession() = request.keepsSession(exportEpoch)
 
-    fun begin(source: AttachmentFileLoader.DownloadedFile) = exportEpoch?.let { request.begin(source, it) }
+    fun begin(source: AttachmentFileLoader.DownloadedFile, archiveGeneration: Long? = null) =
+        exportEpoch?.let { request.begin(Source(source, archiveGeneration), it) }
 
-    fun launchFailed(ticket: AttachmentExportRequest.Ticket<AttachmentFileLoader.DownloadedFile>) =
+    fun launchFailed(ticket: AttachmentExportRequest.Ticket<Source>) =
         request.launchFailed(ticket)
 
     fun observeSnapshot(available: Boolean) {
@@ -51,7 +54,7 @@ internal class AttachmentExportViewModel(application: Application) : AndroidView
         if (request.invalidate(null)) writer?.cancel()
     }
 
-    fun pickerReturned(destination: Uri?, hasAvailableSnapshot: () -> Boolean) {
+    fun pickerReturned(destination: Uri?, archiveGeneration: () -> Long?, hasAvailableSnapshot: () -> Boolean) {
         fun currentSessionEpoch() = exportEpoch.takeIf { hasAvailableSnapshot() }
         if (!hasAvailableSnapshot()) observeSnapshot(false)
         val ticket = request.complete(currentSessionEpoch(), hasDestination = destination != null)
@@ -65,11 +68,14 @@ internal class AttachmentExportViewModel(application: Application) : AndroidView
             try {
                 withContext(Dispatchers.IO) {
                     val coroutine = currentCoroutineContext()
-                    val source = ticket.source
-                    copyAttachmentExport(context.cacheDir, source.file, source.size,
+                    val source = ticket.source.downloaded
+                    val root = if (ticket.source.archiveGeneration != null)
+                        File(context.noBackupFilesDir, DELETED_ARCHIVE_DIRECTORY)
+                    else File(context.cacheDir, "mica-attachments")
+                    copyAttachmentExportFromDirectory(root, source.file, source.size,
                         verifyActive = {
                             coroutine.ensureActive()
-                            if (ticket.sessionEpoch != currentSessionEpoch())
+                            if (ticket.sessionEpoch != currentSessionEpoch() || ticket.source.archiveGeneration?.let { it != archiveGeneration() } == true)
                                 throw CancellationException("Attachment export expired")
                         },
                         openDestination = {

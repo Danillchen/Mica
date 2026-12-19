@@ -10,7 +10,10 @@ import kotlinx.coroutines.*
 import mica.network.MicaApplication
 
 /** One source per playback. Signed URLs never leave the app or reach the platform player. */
-internal class PlaybackSource(private val context: Context) : Closeable {
+internal class PlaybackSource(
+    private val context: Context,
+    private val originalTicket: PlaybackOriginalMemory.Ticket? = null
+) : Closeable {
     private class Response(val connection: HttpsURLConnection, val length: Long, val seekable: Boolean) : Closeable {
         val input = DataInputStream(connection.inputStream)
         override fun close() {
@@ -74,7 +77,7 @@ internal class PlaybackSource(private val context: Context) : Closeable {
 
     suspend fun prepare(
         player: MediaPlayer, audio: Boolean, resolve: suspend () -> String, progress: (Int) -> Unit
-    ) = withContext(Dispatchers.IO) {
+    ): Unit = withContext(Dispatchers.IO) {
         var link = resolve()
         val first = try {
             connect(link, audio)
@@ -86,21 +89,33 @@ internal class PlaybackSource(private val context: Context) : Closeable {
             link = resolve()
             connect(link, audio)
         }
-        if (!audio && first.seekable) {
-            val stream = Video(link, first)
-            video = stream
+        var capture: PlaybackOriginalMemory.Capture? = null
+        try {
+            if (!audio && first.seekable) {
+                val stream = Video(link, first)
+                video = stream
+                ensureActive()
+                checkOpen()
+                player.setDataSource(stream)
+            } else {
+                first.use {
+                    capture = originalTicket?.let { ticket -> CompletedPlaybackOriginals.begin(ticket, it.length) }
+                    download(it, player, progress, capture)
+                }
+            }
             ensureActive()
-            checkOpen()
-            player.setDataSource(stream)
-        } else {
-            first.use { download(it, player, progress) }
+            player.prepare()
+            if (!stopped && isActive) capture?.let(CompletedPlaybackOriginals::prepared)
+        } finally {
+            capture?.let(CompletedPlaybackOriginals::cancel)
         }
-        ensureActive()
-        player.prepare()
     }
 
     // Voice clips and servers without byte ranges use an anonymous temporary file.
-    private suspend fun download(response: Response, player: MediaPlayer, progress: (Int) -> Unit) {
+    private suspend fun download(
+        response: Response, player: MediaPlayer, progress: (Int) -> Unit,
+        capture: PlaybackOriginalMemory.Capture?
+    ) {
         val length = response.length
         val limit = minOf(LIMIT, context.cacheDir.usableSpace - 32L * 1024 * 1024)
         check(length <= limit && limit > 0) { "Media size" }
@@ -121,6 +136,7 @@ internal class PlaybackSource(private val context: Context) : Closeable {
                     loaded += n
                     check(loaded <= limit) { "Media size" }
                     local.write(buffer, 0, n)
+                    if (capture != null) CompletedPlaybackOriginals.append(capture, buffer, n)
                     if (length > 0) {
                         val next = (loaded * 100 / length).toInt().coerceAtMost(100)
                         if (next != percent) { progress(next); percent = next }

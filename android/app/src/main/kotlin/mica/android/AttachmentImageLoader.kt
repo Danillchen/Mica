@@ -32,6 +32,7 @@ internal object AttachmentImageLoader {
     private val permits = Semaphore(2)
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val cacheLock = Any()
+    private val completedOriginals = CompletedPhotoOriginals()
 
     private val cache =
         object : LruCache<String, Bitmap>(
@@ -52,20 +53,31 @@ internal object AttachmentImageLoader {
     fun cached(url: String): Bitmap? =
         cache.get(url)
 
+    fun setOriginalRetentionEnabled(enabled: Boolean) = completedOriginals.setEnabled(enabled)
+    fun clearCompletedOriginals() = completedOriginals.clear()
+    fun completedOriginal(url: String): ByteArray? = try {
+        completedOriginals.get(url)
+    } catch (_: OutOfMemoryError) {
+        clearCompletedOriginals()
+        null
+    }
+
     fun clear() {
         synchronized(cacheLock) {
             epoch.incrementAndGet()
             cache.evictAll()
+            clearCompletedOriginals()
         }
     }
 
-    suspend fun load(url: String): Bitmap? {
+    suspend fun load(url: String, retainOriginal: Boolean = false): Bitmap? {
 
         cached(url)?.let {
             return it
         }
 
         val generation = epoch.get()
+        val originalToken = if (retainOriginal) completedOriginals.begin() else null
         return permits.withPermit {
 
             cached(url)?.let {
@@ -82,7 +94,19 @@ internal object AttachmentImageLoader {
                     val bitmap = decode(bytes)
                         ?: return@runInterruptible null
 
-                    synchronized(cacheLock) { if (generation == epoch.get()) cache.put(url, bitmap) }
+                    synchronized(cacheLock) {
+                        if (generation == epoch.get()) {
+                            cache.put(url, bitmap)
+                            if (originalToken != null && !Thread.currentThread().isInterrupted) {
+                                try {
+                                    completedOriginals.complete(originalToken, url, bytes)
+                                } catch (_: OutOfMemoryError) {
+                                    // Optional retention must not cause a successful decode to fail.
+                                    clearCompletedOriginals()
+                                }
+                            }
+                        }
+                    }
 
                     bitmap
                 }

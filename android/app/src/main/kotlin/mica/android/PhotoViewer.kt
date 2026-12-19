@@ -224,7 +224,10 @@ internal fun ViewerImage(
         for (url in candidates) {
 
             val loaded =
-                AttachmentImageLoader.load(url)
+                AttachmentImageLoader.load(
+                    url,
+                    retainOriginal = url == photo.baseUrl && url != photo.previewUrl
+                )
 
             if (loaded != null) {
 

@@ -57,7 +57,8 @@ internal data class ChatScreen(
     val resetAvailable: Boolean = false,
     val hasSnapshot: Boolean = false,
     val sessionEpoch: Long = 0L,
-    val retryable: Boolean = false
+    val retryable: Boolean = false,
+    val localAccountId: String? = null
 )
 
 internal interface SessionVault {
@@ -1515,7 +1516,8 @@ internal class ChatRepository(
             stateFlow.value = ChatScreen(
                 Connection.Ready,
                 chats,
-                resetAvailable = true, hasSnapshot = true, sessionEpoch = stateFlow.value.sessionEpoch + 1
+                resetAvailable = true, hasSnapshot = true, sessionEpoch = stateFlow.value.sessionEpoch + 1,
+                localAccountId = ownUserId?.toString()
             )
         }
     }
@@ -1547,16 +1549,46 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     )
     val showDeletedMessages = showDeletedMessagesFlow.asStateFlow()
     private val deletedPreviews = DeletedMessagePreview(initiallyEnabled = showDeletedMessagesFlow.value)
-    private val deletedMessagePreviewsFlow = MutableStateFlow<Map<Pair<String, String>, String>>(emptyMap())
-    val deletedMessagePreviews = deletedMessagePreviewsFlow.asStateFlow()
+    private val deletedArchive = DeletedArchiveController(
+        java.io.File(application.noBackupFilesDir, DELETED_ARCHIVE_DIRECTORY),
+        java.io.File(application.cacheDir, "mica-attachments"),
+        viewModelScope
+    )
+    val deletedMessagePreviews = deletedArchive.snapshot
+    private var deletedArchiveResetting = false
     private val localDeletesInFlight = mutableMapOf<Pair<String, String>, Int>()
+
+    init {
+        if (!showDeletedMessagesFlow.value) deletedArchive.selectOwner(null, purge = true)
+    }
+
+    private fun archiveOwner(screen: ChatScreen = state.value): String? =
+        screen.localAccountId?.takeIf {
+            !deletedArchiveResetting && showDeletedMessagesFlow.value && screen.hasSnapshot && screen.connection != Connection.AuthorizationRequired
+        }
 
     fun setShowDeletedMessages(enabled: Boolean): Boolean {
         if (!deletedViewPreferences.edit().putBoolean("show_deleted_messages", enabled).commit()) return false
         deletedPreviews.setEnabled(enabled)
-        deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
         showDeletedMessagesFlow.value = enabled
+        deletedArchive.selectOwner(archiveOwner(), purge = !enabled)
+        enableArchiveMediaRetention(archiveOwner() != null)
         return true
+    }
+
+    internal suspend fun archivedAttachment(
+        chatId: String, messageId: String, attachment: ArchivedDeletedAttachment
+    ): AttachmentFileLoader.DownloadedFile? {
+        val owner = archiveOwner() ?: return null
+        if (deletedArchive.snapshot.value.owner != owner || conversationFlow.value?.chat?.id != chatId) return null
+        val file = withContext(Dispatchers.IO) { deletedArchive.fileFor(chatId, messageId, attachment) } ?: return null
+        if (archiveOwner() != owner || conversationFlow.value?.chat?.id != chatId) return null
+        return AttachmentFileLoader.DownloadedFile(file, attachment.name, attachment.size)
+    }
+
+    private fun enableArchiveMediaRetention(enabled: Boolean) {
+        AttachmentImageLoader.setOriginalRetentionEnabled(enabled)
+        CompletedPlaybackOriginals.setEnabled(enabled)
     }
 
     private fun captureDeletedPreview(
@@ -1564,19 +1596,48 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         messageId: String,
         previous: ConversationMessage?,
         locallyDeleted: Boolean = false,
-        publish: Boolean = true
-    ): String? {
-        val result = if (locallyDeleted || (chatId to messageId) in localDeletesInFlight) {
+        confirmedTime: Long? = null
+    ): Boolean {
+        if (locallyDeleted || (chatId to messageId) in localDeletesInFlight) {
             deletedPreviews.discard(chatId, messageId)
-            null
-        } else {
-            if (previous != null && !previous.removed && !previous.partial) {
-                deletedPreviews.observeLive(chatId, messageId, !previous.outgoing, previous.text)
-            }
-            deletedPreviews.observeRemoval(chatId, messageId)
+            deletedArchive.discard(chatId, messageId)
+            return false
         }
-        if (publish) deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
-        return result
+        if (deletedPreviews.isTerminal(chatId, messageId)) return false
+        val own = archiveOwner()
+        val original = previous?.takeIf { !it.removed && !it.partial && !it.outgoing &&
+            it.senderId != null && it.senderId != own }
+        if (original != null) deletedPreviews.observeLive(chatId, messageId, true, original.text)
+        val text = deletedPreviews.observeRemoval(chatId, messageId)
+        if (own == null) return false
+        deletedArchive.selectOwner(own)
+        val sources = original?.attachments.orEmpty().mapNotNull { item ->
+            when (item) {
+                is ChatAttachment.File -> {
+                    val transfer = fileTransfers.value[FileTransferKey(chatId, messageId, item.id.toString())]
+                    val local = transfer?.downloadedFile?.takeIf { transfer.state == FileTransferState.Downloaded &&
+                        (item.size == null || item.size == it.size) && DeletedAttachmentFiles.eligibleSize(it.size) }
+                    local?.let { DeletedArchiveController.Source(item.id.toString(), it.displayName, "file", it.size, it.file) }
+                }
+                is ChatAttachment.Photo -> {
+                    val bytes = item.baseUrl?.let(AttachmentImageLoader::completedOriginal)
+                    bytes?.let { DeletedArchiveController.Source(item.id.toString(),
+                        archivedMediaName(it, "photo"), "photo", it.size.toLong(), bytes = it) }
+                }
+                is ChatAttachment.Audio, is ChatAttachment.Video -> {
+                    val audio = item as? ChatAttachment.Audio
+                    val kind = if (audio != null) "audio" else "video"
+                    val id = audio?.id ?: (item as ChatAttachment.Video).id
+                    val bytes = CompletedPlaybackOriginals.get(chatId, item.mediaKey(messageId))
+                    bytes?.let { DeletedArchiveController.Source(id.toString(),
+                        archivedMediaName(it, kind), kind, it.size.toLong(), bytes = it) }
+                }
+                else -> null
+            }
+        }
+        if (text == null && sources.isEmpty()) return false
+        deletedArchive.record(ArchivedDeletedMessage(chatId, messageId, text, original?.time ?: confirmedTime), sources)
+        return true
     }
 
     fun setGhostMode(enabled: Boolean): Boolean {
@@ -1915,14 +1976,15 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             ?: recentConversationEvents[key]
             ?: if (event.message.removed) previews.get(event.chatId).firstOrNull { it.id == event.message.id } else null
         val remembered = if (event.message.removed) {
-            val retained = captureDeletedPreview(event.chatId, event.message.id, previous, locallyDeleted)
+            val retained = captureDeletedPreview(event.chatId, event.message.id, previous, locallyDeleted, event.message.time)
             // The rolling conversation cache keeps only the ordinary tombstone, never its original text.
-            if (retained != null && previous != null && !previous.removed && !previous.partial)
+            if (retained && previous != null && !previous.removed && !previous.partial)
                 event.copy(message = ConversationMerge.reconcile(previous, event.message)) else event
         } else {
             val row = ConversationMerge.reconcile(previous, event.message)
             if (!row.removed && !row.partial) {
-                deletedPreviews.observeLive(event.chatId, row.id, !row.outgoing, row.text)
+                deletedPreviews.observeLive(event.chatId, row.id, !row.outgoing && row.senderId != null &&
+                    row.senderId != state.value.localAccountId, row.text)
             }
             event
         }
@@ -1986,22 +2048,19 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val oldRows = if (chatId != null && combined.any { it.removed || messageMutations[chatId to it.id]?.removed == true }) {
             current.associateBy { it.id }
         } else emptyMap()
-        if (messageMutations.isEmpty() && reactionUpdates.isEmpty() && combined.none { it.partial && it.removed }) {
+        if (messageMutations.isEmpty() && reactionUpdates.isEmpty() && combined.none { it.removed }) {
             return combined
         }
-        var sawRemoval = false
         val mergedRows = combined.mapNotNull { message ->
             val mutation = chatId?.let { messageMutations[it to message.id] }
             val merged = if (mutation == null) message else ConversationMerge.reconcile(message, mutation)
             if (merged.removed && chatId != null) {
-                captureDeletedPreview(chatId, merged.id, oldRows[merged.id], publish = false)
-                sawRemoval = true
+                captureDeletedPreview(chatId, merged.id, oldRows[merged.id], confirmedTime = merged.time)
             }
             if (merged.removed && merged.partial) return@mapNotNull null
             val reactions = chatId?.let { reactionUpdates[it to message.id] }
             if (reactions == null || merged.removed) merged else merged.copy(extras = merged.extras.copy(reactions = reactions))
         }
-        if (sawRemoval) deletedMessagePreviewsFlow.value = deletedPreviews.snapshot()
         return mergedRows
     }
 
@@ -3309,7 +3368,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         messageCatalog.people.clear()
         recentConversationEvents.clear()
         deletedPreviews.reset()
-        deletedMessagePreviewsFlow.value = emptyMap()
+        deletedArchiveResetting = true
+        deletedArchive.selectOwner(null, purge = true)
+        enableArchiveMediaRetention(false)
         localDeletesInFlight.clear()
         messageMutations.clear()
         reactionUpdates.clear()
@@ -3342,10 +3403,20 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     init {
         viewModelScope.launch {
             state.collect { screen ->
+                if (!screen.hasSnapshot) deletedArchiveResetting = false
+                val owner = archiveOwner(screen)
                 if (screen.connection == Connection.AuthorizationRequired) {
                     deletedPreviews.reset()
-                    deletedMessagePreviewsFlow.value = emptyMap()
+                    deletedArchive.selectOwner(null, purge = true)
+                } else {
+                    if (owner != null && deletedArchive.snapshot.value.owner?.let { it != owner } == true) {
+                        deletedPreviews.reset()
+                        AttachmentImageLoader.clearCompletedOriginals()
+                        CompletedPlaybackOriginals.clear()
+                    }
+                    deletedArchive.selectOwner(owner)
                 }
+                enableArchiveMediaRetention(owner != null)
                 if (screen.connection != Connection.Ready) {
                     cancelPendingRead()
                 } else if (observedEpoch != screen.sessionEpoch) {

@@ -334,12 +334,19 @@ class MainActivity : ComponentActivity() {
             val destination = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
             // Capture the flow, not this Activity, in the retained writer's snapshot check.
             val screenState = model.state
-            attachmentExport.pickerReturned(destination) { screenState.value.hasExportSnapshot }
+            val archiveEnabled = model.showDeletedMessages
+            val archiveSnapshot = model.deletedMessagePreviews
+            attachmentExport.pickerReturned(destination, {
+                val snapshot = archiveSnapshot.value
+                snapshot.generation.takeIf { archiveEnabled.value && snapshot.owner != null &&
+                    snapshot.owner == screenState.value.localAccountId }
+            }) { screenState.value.hasExportSnapshot }
         }
 
     internal fun saveAttachment(
         downloaded:
-            AttachmentFileLoader.DownloadedFile
+            AttachmentFileLoader.DownloadedFile,
+        archiveGeneration: Long? = null
     ) {
 
         if (
@@ -386,11 +393,11 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        val request = attachmentExport.begin(downloaded) ?: return
+        val request = attachmentExport.begin(downloaded, archiveGeneration) ?: return
 
         try {
 
-            MediaCache.documents(applicationContext).retain(downloaded.file)
+            if (archiveGeneration == null) MediaCache.documents(applicationContext).retain(downloaded.file)
             documentExportLauncher.launch(intent)
 
             NetDiagnostics.write(
@@ -541,11 +548,19 @@ class MainActivity : ComponentActivity() {
                                     }
                                 },
                                 ghostMode = ghostMode,
-                                deletedMessagePreviews = remember(showDeletedMessages, deletedMessagePreviews, active.chat.id) {
-                                    if (!showDeletedMessages) emptyMap()
-                                    else deletedMessagePreviews.entries.mapNotNull { (key, text) ->
-                                        key.second.takeIf { key.first == active.chat.id }?.let { it to text }
-                                    }.toMap()
+                                deletedMessagePreviews = remember(showDeletedMessages, deletedMessagePreviews, active.chat.id, screen.localAccountId) {
+                                    if (!showDeletedMessages || deletedMessagePreviews.owner != screen.localAccountId) emptyMap()
+                                    else deletedMessagePreviews.rows.filter { it.chatId == active.chat.id }.associateBy { it.messageId }
+                                },
+                                onArchivedAttachment = { messageId, attachment ->
+                                    if (opened?.chat?.id == active.chat.id) lifecycleScope.launch {
+                                        val generation = model.deletedMessagePreviews.value.generation
+                                        val file = model.archivedAttachment(active.chat.id, messageId, attachment)
+                                        if (model.conversation.value?.chat?.id != active.chat.id ||
+                                            model.deletedMessagePreviews.value.generation != generation) return@launch
+                                        if (file != null) saveAttachment(file, generation)
+                                        else Toast.makeText(this@MainActivity, "Сохранённая копия недоступна", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                                 screenActive =
                                     opened?.chat?.id == active.chat.id,

@@ -70,8 +70,19 @@ internal fun copyAttachmentExport(
     verifyActive: () -> Unit,
     openDestination: () -> OutputStream
 ) {
+    copyAttachmentExportFromDirectory(File(cacheDir, "mica-attachments"), source, size, verifyActive, openDestination)
+}
+
+/** The caller must pass one of the known app-private export roots. */
+internal fun copyAttachmentExportFromDirectory(
+    root: File,
+    source: File,
+    size: Long,
+    verifyActive: () -> Unit,
+    openDestination: () -> OutputStream
+) {
     verifyActive()
-    val directory = File(cacheDir, "mica-attachments").canonicalFile
+    val directory = root.canonicalFile
     val file = source.canonicalFile
     check(size >= 0 && file.isFile && file.parentFile == directory && file.length() == size)
 

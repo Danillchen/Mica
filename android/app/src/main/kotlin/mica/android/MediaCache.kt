@@ -122,6 +122,7 @@ internal object MediaCache {
     fun clear(context: Context, accountReset: Boolean = false): Boolean {
         AvatarImages.clear(context)
         AttachmentImageLoader.clear()
+        CompletedPlaybackOriginals.clear()
         OutgoingPhotoThumbnails.clear()
         return documents(context).clear(force = accountReset)
     }

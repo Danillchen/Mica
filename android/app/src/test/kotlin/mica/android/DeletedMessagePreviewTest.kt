@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DeletedMessagePreviewTest {
+    @Test fun localAndUnknownConfirmationsBlockAttachmentCaptureOnReplay() {
+        val previews = DeletedMessagePreview()
+        assertFalse(previews.isTerminal("a", "local"))
+        previews.discard("a", "local")
+        assertTrue(previews.isTerminal("a", "local"))
+        assertNull(previews.observeRemoval("a", "other"))
+        assertTrue(previews.isTerminal("a", "other"))
+        assertFalse(previews.isTerminal("b", "local"))
+    }
+
     @Test fun onlyPreviouslySeenIncomingTextBecomesVisibleAfterConfirmedRemoval() {
         val previews = DeletedMessagePreview()
         previews.observeLive("a", "1", incoming = true, text = "Входящее")
