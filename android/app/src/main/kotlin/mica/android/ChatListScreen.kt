@@ -111,18 +111,13 @@ internal fun ChatListScreen(
         ).coerceIn(0, visible.lastIndex)
 
         if (target != current) {
-            val updated = pinnedIds.toMutableList()
-            val destination = updated.indexOf(visible[target])
-
-            updated.remove(id)
-            updated.add(destination, id)
-
-            listState.requestScrollToItem(
-                listState.firstVisibleItemIndex,
-                listState.firstVisibleItemScrollOffset
-            )
-
-            pinnedIds = updated
+            moveVisibleChatPinTo(pinnedIds, available, id, target)?.let { updated ->
+                listState.requestScrollToItem(
+                    listState.firstVisibleItemIndex,
+                    listState.firstVisibleItemScrollOffset
+                )
+                pinnedIds = updated
+            }
         }
 
         dragOffset = dragDistance -
@@ -148,7 +143,14 @@ internal fun ChatListScreen(
     val ordered = remember(screen.chats, pinnedIds) { orderLocalChats(screen.chats, pinnedIds) }
     val chats = remember(ordered, query) { ordered.matching(query) }
     val selected = pinTarget?.let { id -> chats.find { it.id == id } }
+    LaunchedEffect(available, draggedId) {
+        if (draggedId?.let { it !in available } == true) finishDrag(false)
+    }
+    LaunchedEffect(pinTarget, selected?.id) {
+        if (pinTarget != null && selected == null) pinTarget = null
+    }
     fun toggle(id: String) {
+        if (draggedId != null) return
         pinnedIds = LocalChatPins.toggle(context, id)
         pinTarget = null
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)

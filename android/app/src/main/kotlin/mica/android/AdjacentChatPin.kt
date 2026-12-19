@@ -11,11 +11,20 @@ internal fun moveAdjacentChatPin(
     val visible = order.filter { it in visibleIds }
     val index = visible.indexOf(id)
     if (index < 0) return null
-    val neighbor = visible.getOrNull(index + delta) ?: return null
-    val from = order.indexOf(id)
-    val to = order.indexOf(neighbor)
-    return order.toMutableList().apply {
-        this[from] = neighbor
-        this[to] = id
-    }
+    return moveVisibleChatPinTo(order, visibleIds, id, index + delta)
+}
+
+internal fun moveVisibleChatPinTo(
+    order: List<String>,
+    visibleIds: Set<String>,
+    id: String,
+    destination: Int
+): List<String>? {
+    val visible = order.filterTo(mutableListOf()) { it in visibleIds }
+    val source = visible.indexOf(id)
+    if (source < 0 || destination !in visible.indices || destination == source) return null
+    visible.removeAt(source)
+    visible.add(destination, id)
+    var cursor = 0
+    return order.map { if (it in visibleIds) visible[cursor++] else it }
 }

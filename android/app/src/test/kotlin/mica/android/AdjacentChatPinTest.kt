@@ -21,4 +21,18 @@ class AdjacentChatPinTest {
         assertNull(moveAdjacentChatPin(order, visible, "unpinned", 1))
         assertNull(moveAdjacentChatPin(order, visible, "a", Int.MIN_VALUE))
     }
+
+    @Test fun dragAcrossSeveralRowsKeepsAbsentSlotsAndMovesVisibleRowsInOrder() {
+        val order = listOf("a", "missing1", "b", "missing2", "c", "d")
+        val visible = setOf("a", "b", "c", "d")
+        assertEquals(
+            listOf("b", "missing1", "c", "missing2", "d", "a"),
+            moveVisibleChatPinTo(order, visible, "a", 3)
+        )
+        assertEquals(
+            listOf("d", "missing1", "a", "missing2", "b", "c"),
+            moveVisibleChatPinTo(order, visible, "d", 0)
+        )
+        assertNull(moveVisibleChatPinTo(order, visible, "a", 0))
+    }
 }
