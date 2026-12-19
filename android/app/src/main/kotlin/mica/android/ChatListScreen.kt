@@ -66,7 +66,16 @@ internal fun ChatListScreen(
     }
 
     val available = remember(screen.chats) { screen.chats.mapTo(hashSetOf()) { it.id } }
+    val visiblePinned = remember(pinnedIds, available) { pinnedIds.filter { it in available } }
     fun visiblePins(): List<String> = pinnedIds.filter { it in available }
+
+    fun movePinWithoutDrag(id: String, delta: Int): Boolean {
+        if (query.isNotBlank() || draggedId != null) return false
+        val updated = moveAdjacentChatPin(pinnedIds, available, id, delta) ?: return false
+        pinnedIds = updated
+        LocalChatPins.save(context, updated)
+        return true
+    }
 
     fun startDrag(id: String) {
         val index = visiblePins().indexOf(id)
@@ -196,8 +205,10 @@ internal fun ChatListScreen(
             LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
                 items(chats, key = Chat::id, contentType = { "chat" }) { chat ->
                     val dragging = draggedId == chat.id
+                    val pinIndex = if (query.isBlank() && chat.pinned) visiblePinned.indexOf(chat.id) else -1
+                    val canReorder = pinIndex >= 0 && visiblePinned.size > 1
                     ChatRow(
-                        chat = chat, selected = selected?.id == chat.id, canDrag = query.isBlank() && chat.pinned && pinnedIds.size > 1,
+                        chat = chat, selected = selected?.id == chat.id, canDrag = canReorder,
                         modifier = if (draggedId == null && query.isBlank()) Modifier.animateItem(
                             fadeInSpec = null, placementSpec = tween(Motion.normal), fadeOutSpec = null
                         ) else Modifier,
@@ -213,6 +224,8 @@ internal fun ChatListScreen(
                             pinTarget = chat.id
                         },
                         togglePin = { toggle(chat.id) },
+                        movePinUp = if (canReorder && pinIndex > 0) ({ movePinWithoutDrag(chat.id, -1) }) else null,
+                        movePinDown = if (canReorder && pinIndex < visiblePinned.lastIndex) ({ movePinWithoutDrag(chat.id, 1) }) else null,
                         dragStart = { startDrag(chat.id) }, dragMove = { moveDrag(chat.id, it) },
                         dragEnd = { finishDrag(it) }
                     )
@@ -250,6 +263,7 @@ internal fun SearchField(value: String, hint: String, modifier: Modifier = Modif
 private fun ChatRow(
     chat: Chat, selected: Boolean, canDrag: Boolean, modifier: Modifier, dragging: Boolean,
     offset: () -> Float, open: () -> Unit, select: () -> Unit, togglePin: () -> Unit,
+    movePinUp: (() -> Boolean)?, movePinDown: (() -> Boolean)?,
     dragStart: () -> Unit, dragMove: (Float) -> Unit, dragEnd: (Boolean) -> Unit
 ) {
     val background by animateColorAsState(when {
@@ -295,7 +309,11 @@ private fun ChatRow(
             }.semantics {
                 contentDescription = chat.title
                 this.selected = selected
-                customActions = listOf(CustomAccessibilityAction(pinLabel) { latestToggle(); true })
+                customActions = buildList {
+                    add(CustomAccessibilityAction(pinLabel) { latestToggle(); true })
+                    movePinUp?.let { add(CustomAccessibilityAction("Переместить чат выше", it)) }
+                    movePinDown?.let { add(CustomAccessibilityAction("Переместить чат ниже", it)) }
+                }
             }.combinedClickable(onClick = open, onLongClick = select, onLongClickLabel = "Действия с чатом")
             .padding(start = Metrics.edge, end = if (canDrag) 0.dp else Metrics.edge),
             verticalAlignment = Alignment.CenterVertically) {
