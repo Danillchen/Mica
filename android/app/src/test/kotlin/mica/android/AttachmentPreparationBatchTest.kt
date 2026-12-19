@@ -1,6 +1,9 @@
 package mica.android
 
 import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -132,6 +135,60 @@ class AttachmentPreparationBatchTest {
         assertTrue(slot.canPublish(other, "other chat", 2L))
         assertFalse("chat" in slot)
         assertTrue("other chat" in slot)
+    }
+
+    @Test fun retiredWorkerStillCountsButAnotherWorkerCanRetryWithoutQueueingAThird() {
+        val workers = AttachmentPreparationWorkers(2)
+        val firstEntered = CountDownLatch(1)
+        val finishFirst = CountDownLatch(1)
+        val ui = AttachmentPreparationSlot()
+        val firstOpening = checkNotNull(ui.begin("chat", 1L))
+        val pool = Executors.newSingleThreadExecutor()
+        val first = pool.submit<Boolean> {
+            workers.runIfAvailable {
+                firstEntered.countDown()
+                check(finishFirst.await(5, TimeUnit.SECONDS))
+                true
+            } ?: false
+        }
+        try {
+            assertTrue(firstEntered.await(5, TimeUnit.SECONDS))
+            assertTrue(ui.retire())
+            val retry = checkNotNull(ui.begin("chat", 2L))
+            assertFalse(ui.canPublish(firstOpening, "chat", 2L))
+            assertTrue(ui.canPublish(retry, "chat", 2L))
+            assertEquals("retry completed", workers.runIfAvailable {
+                assertNull(workers.runIfAvailable { error("busy lane must not enter or queue provider work") })
+                "retry completed"
+            })
+            assertFalse(first.isDone)
+            assertEquals("another retry", workers.runIfAvailable { "another retry" })
+            finishFirst.countDown()
+            assertTrue(first.get(5, TimeUnit.SECONDS))
+            assertEquals("both slots free", workers.runIfAvailable {
+                assertEquals("second slot", workers.runIfAvailable { "second slot" })
+                "both slots free"
+            })
+        } finally {
+            finishFirst.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun workerReleasesExactlyOnceOnFailureOrCancellation() {
+        val workers = AttachmentPreparationWorkers(1)
+        assertThrows(IllegalStateException::class.java) {
+            workers.runIfAvailable { error("provider failed") }
+        }
+        assertThrows(CancellationException::class.java) {
+            workers.runIfAvailable { throw CancellationException() }
+        }
+        repeat(2) {
+            assertEquals("available once", workers.runIfAvailable {
+                assertNull(workers.runIfAvailable { "would exceed capacity" })
+                "available once"
+            })
+        }
     }
 
     private fun batch(

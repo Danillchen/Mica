@@ -2703,6 +2703,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     )
 
                 if (!canPublish()) return@launch
+                if (result == null) {
+                    actionNotice("Чтение предыдущих файлов не завершилось. Попробуйте позже.")
+                    return@launch
+                }
 
                 if (result.attachments.isNotEmpty()) {
 

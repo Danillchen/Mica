@@ -11,23 +11,28 @@ import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal object AttachmentSelection {
+    private val workers = AttachmentPreparationWorkers(maxWorkers = 2)
 
+    /** Null means all workers remain occupied, including any retired attempts still inside a provider. */
     suspend fun prepare(
         context: Context,
         uris: List<Uri>,
         type: OutgoingAttachmentType,
         existing: List<OutgoingAttachment> = emptyList()
-    ): AttachmentPreparationBatch<OutgoingAttachment> = withContext(Dispatchers.IO) {
-        prepareAttachmentBatch(
-            selected = uris,
-            existing = existing,
-            maxCount = OutgoingAttachmentLimits.MAX_ATTACHMENTS,
-            maxBytes = OutgoingAttachmentLimits.MAX_TOTAL_BYTES,
-            keyOf = { it.uri },
-            sizeOf = { it.size }
-        ) { uri ->
-            ensureActive()
-            inspect(context, uri, type)
+    ): AttachmentPreparationBatch<OutgoingAttachment>? = withContext(Dispatchers.IO) {
+        ensureActive()
+        workers.runIfAvailable {
+            prepareAttachmentBatch(
+                selected = uris,
+                existing = existing,
+                maxCount = OutgoingAttachmentLimits.MAX_ATTACHMENTS,
+                maxBytes = OutgoingAttachmentLimits.MAX_TOTAL_BYTES,
+                keyOf = { it.uri },
+                sizeOf = { it.size }
+            ) { uri ->
+                ensureActive()
+                inspect(context, uri, type)
+            }
         }
     }
 

@@ -1,5 +1,7 @@
 package mica.android
 
+import java.util.concurrent.Semaphore
+
 internal data class AttachmentPreparationBatch<T>(
     val attachments: List<T>,
     val rejected: Int,
@@ -43,6 +45,20 @@ internal class AttachmentPreparationSlot {
     fun retire(): Boolean {
         val attempt = current ?: return false
         return finish(attempt)
+    }
+}
+
+/** Count physical provider work, not the lifetime of the screen waiting for it. Never queue another worker. */
+internal class AttachmentPreparationWorkers(maxWorkers: Int) {
+    private val slots = Semaphore(maxWorkers.also { require(it > 0) })
+
+    fun <T : Any> runIfAvailable(work: () -> T): T? {
+        if (!slots.tryAcquire()) return null
+        return try {
+            work()
+        } finally {
+            slots.release()
+        }
     }
 }
 
