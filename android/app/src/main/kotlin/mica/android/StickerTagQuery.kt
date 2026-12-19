@@ -6,6 +6,9 @@ import java.text.Normalizer
 internal class StickerTagQuery(query: String) {
     private val term = comparableTag(query).trim()
     val isActive: Boolean get() = term.isNotEmpty()
+    // Optional presentation selectors, canonical composition and surrounding spaces do
+    // not make a new grid. Other changes can move the set of displayed items.
+    val viewportKey: String get() = term
 
     fun matches(tags: List<String>): Boolean =
         !isActive || tags.any { comparableTag(it).contains(term, ignoreCase = true) }

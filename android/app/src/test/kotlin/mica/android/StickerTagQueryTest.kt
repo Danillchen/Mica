@@ -21,6 +21,13 @@ class StickerTagQueryTest {
         assertTrue(empty.matches(emptyList()))
     }
 
+    @Test fun equivalentPresentationDoesNotRequireANewViewport() {
+        assertEquals(StickerTagQuery(" ❤\uFE0F ").viewportKey, StickerTagQuery("❤").viewportKey)
+        assertEquals(StickerTagQuery("café").viewportKey, StickerTagQuery("cafe\u0301").viewportKey)
+        assertEquals(StickerTagQuery("").viewportKey, StickerTagQuery(" \uFE0F ").viewportKey)
+        assertNotEquals(StickerTagQuery("кот").viewportKey, StickerTagQuery("пёс").viewportKey)
+    }
+
     @Test fun backClosesPreviewThenFilterThenPanel() {
         assertEquals(StickerPickerBack.ClosePreview, stickerPickerBack(hasPreview = true, emoji = false, hasQuery = true))
         assertEquals(StickerPickerBack.ClearQuery, stickerPickerBack(hasPreview = false, emoji = false, hasQuery = true))

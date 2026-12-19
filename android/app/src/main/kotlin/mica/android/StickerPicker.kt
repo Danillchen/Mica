@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -73,6 +74,22 @@ internal fun StickerPicker(
     var chunk by remember { mutableIntStateOf(0) }
     var preview by remember { mutableStateOf<Sticker?>(null) }
     var query by remember { mutableStateOf("") }
+    val tagQuery = remember(query) { StickerTagQuery(query) }
+
+    // Keep browse scroll state while its subtree is replaced by the shorter preview.
+    // Only the sticker grid and its outer scroll belong to a particular pack/filter.
+    val emojiGrid = rememberLazyGridState()
+    val emojiScroll = rememberScrollState()
+    val packStrip = rememberLazyListState()
+    val (stickerGrid, stickerScroll) = key(selected?.id, tagQuery.viewportKey) {
+        rememberLazyGridState() to rememberScrollState()
+    }
+    val previewScroll = key(preview?.id) { rememberScrollState() }
+    val panelScroll = when {
+        preview != null -> previewScroll
+        emoji -> emojiScroll
+        else -> stickerScroll
+    }
 
     LaunchedEffect(emoji, page, retry) {
         if (emoji) return@LaunchedEffect
@@ -134,7 +151,7 @@ internal fun StickerPicker(
     val limit = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .53f
     DividerLine()
     Column(Modifier.fillMaxWidth().heightIn(max = limit).background(Palette.panel)
-        .verticalScroll(rememberScrollState()).padding(Metrics.gap).semantics { paneTitle = "Эмодзи и стикеры" },
+        .verticalScroll(panelScroll).padding(Metrics.gap).semantics { paneTitle = "Эмодзи и стикеры" },
         verticalArrangement = Arrangement.spacedBy(Metrics.gap)) {
         val current = preview
         if (current != null) {
@@ -151,7 +168,7 @@ internal fun StickerPicker(
                 IconControl(Symbol.Close, "Закрыть панель", onClick = dismiss)
             }
             if (emoji) {
-                LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = 320.dp)) {
+                LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = 320.dp), state = emojiGrid) {
                     items(emojiGroups) { item ->
                         Box(Modifier.size(46.dp).clickable { insert(item) }, contentAlignment = Alignment.Center) {
                             BasicText(item, style = uiStyle(fontSize = 23.sp))
@@ -159,7 +176,7 @@ internal fun StickerPicker(
                     }
                 }
             } else {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                LazyRow(state = packStrip, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     item {
                         FeatureButton("Недавние", selected == null) {
                             navigation.explicitChoice()
@@ -206,7 +223,6 @@ internal fun StickerPicker(
                 SearchField(query, "Поиск по тегам стикеров") { query = limitStickerQuery(it) }
                 if (failed) MessageActionText("Ошибка загрузки · Повторить", { retry++ })
                 if (loading || packLoading) MicaLoadingIndicator(diameter = 24.dp)
-                val tagQuery = remember(query) { StickerTagQuery(query) }
                 val visible = remember(stickers, tagQuery) {
                     if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
                 }
@@ -214,7 +230,7 @@ internal fun StickerPicker(
                     BasicText(if (tagQuery.isActive) "Стикеры не найдены" else "Пока нет стикеров",
                         style = uiStyle(color = Palette.muted))
                 }
-                LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp)) {
+                LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp), state = stickerGrid) {
                     items(visible, key = { it.id }) { sticker ->
                         StickerImage(sticker, Modifier.aspectRatio(1f).clip(Metrics.shape)
                             .clickable { preview = sticker }.padding(4.dp))

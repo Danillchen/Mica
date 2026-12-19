@@ -279,6 +279,10 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         click("Закрепить")
         waitUntil("pin from selection") { LocalChatPins.read(context).take(2) == listOf("2", "3") }
         waitFor("Переместить закреплённый чат")
+        performChatAction("Дизайн продукта", "Переместить чат выше")
+        waitUntil("accessible pin moved up") { LocalChatPins.read(context).take(2) == listOf("3", "2") }
+        performChatAction("Дизайн продукта", "Переместить чат ниже")
+        waitUntil("accessible pin moved down") { LocalChatPins.read(context).take(2) == listOf("2", "3") }
         capture("chats")
         test.waitForIdleSync()
         SystemClock.sleep(500)
@@ -287,7 +291,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         capture("pin-action")
         click("Открепить")
         waitUntil("unpin") { "3" !in LocalChatPins.read(context) }
-        report("chat swipe, toolbar selection, pin order and unpin")
+        report("chat swipe, toolbar selection, accessible pin reorder and unpin")
         enter("лебед")
         waitFor(title)
         waitAbsent("Дизайн продукта")
@@ -420,6 +424,16 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     }
     private fun node(label: String) = nodes().firstOrNull {
         it.text?.toString().equals(label, true) || it.contentDescription?.toString().equals(label, true)
+    }
+    private fun performChatAction(chat: String, action: String) {
+        waitUntil("chat accessibility action $action") {
+            val row = nodes().firstOrNull { candidate ->
+                candidate.contentDescription?.toString() == chat &&
+                    candidate.actionList.any { it.label?.toString() == action }
+            }
+            val button = row?.actionList?.firstOrNull { it.label?.toString() == action }
+            row != null && button != null && row.performAction(button.id)
+        }
     }
     private fun pollField(label: String) = nodes().firstOrNull {
         it.isEditable && it.contentDescription?.toString() == label
