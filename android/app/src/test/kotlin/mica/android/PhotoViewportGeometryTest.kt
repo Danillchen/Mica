@@ -35,4 +35,54 @@ class PhotoViewportGeometryTest {
         val photo = PhotoViewportGeometry(0, 0, 400, 200)
         assertEquals(PhotoTapAction.None, photo.tapAction(0f, 0f, 1f, 0f, 0f, true))
     }
+
+    @Test fun rotatingTheViewportKeepsTheSameImagePointInsteadOfTheOldPixelOffset() {
+        val portrait = PhotoViewportGeometry(400, 800, 400, 600)
+        val landscape = PhotoViewportGeometry(800, 400, 400, 600)
+        val anchor = portrait.anchorFor(4f, 120f, -180f)
+
+        assertTrue(anchor.isZoomed)
+        assertEquals(4f, anchor.zoom, 0f)
+        val rotated = landscape.panFor(anchor)
+        assertEquals(80f, rotated.x, .001f)
+        assertEquals(-120f, rotated.y, .001f)
+        val focusAfterRotation = landscape.anchorFor(anchor.zoom, rotated.x, rotated.y)
+        assertEquals(anchor.centerX, focusAfterRotation.centerX, .001f)
+        assertEquals(anchor.centerY, focusAfterRotation.centerY, .001f)
+    }
+
+    @Test fun clampsAtTheNewViewportEdgeWithoutForgettingTheOriginalFocalPoint() {
+        val portrait = PhotoViewportGeometry(400, 800, 400, 600)
+        val landscape = PhotoViewportGeometry(800, 400, 400, 600)
+        val anchor = portrait.anchorFor(3f, 400f, -300f)
+        assertEquals(0f, landscape.panFor(anchor).x, .001f)
+        assertEquals(-200f, landscape.panFor(anchor).y, .001f)
+        assertEquals(400f, portrait.panFor(anchor).x, .001f)
+        assertEquals(-300f, portrait.panFor(anchor).y, .001f)
+        assertEquals(PhotoViewportPan(0f, 0f), PhotoViewportGeometry(0, 0, 400, 600).panFor(anchor))
+    }
+
+    @Test fun storesOnlyAnActualZoomForTheExactAlbumOpeningAndPage() {
+        val identity = listOf("photo-zoom-v1", "3", "message-7", "1", "photo-12", "photo-12")
+        val anchor = PhotoZoomAnchor.at(2.5f, .4f, .65f)
+        val saved = anchor.saveForPage(identity)
+        assertEquals(identity.size + 3, saved.size)
+        assertEquals(anchor, PhotoZoomAnchor.restoreForPage(identity, saved))
+        assertNull(PhotoZoomAnchor.restoreForPage(identity.toMutableList().apply { set(1, "4") }, saved))
+        assertNull(PhotoZoomAnchor.restoreForPage(identity.toMutableList().apply { set(3, "0") }, saved))
+        assertNull(PhotoZoomAnchor.restoreForPage(identity.toMutableList().apply { set(4, "photo-13") }, saved))
+        assertTrue(PhotoZoomAnchor.Fit.saveForPage(identity).isEmpty())
+    }
+
+    @Test fun rejectsMalformedOrUnboundedRestorationAndKeepsFitCentered() {
+        val identity = listOf("same-page")
+        for (transform in listOf(listOf("NaN", ".5", ".5"), listOf("Infinity", ".5", ".5"),
+            listOf("4.01", ".5", ".5"), listOf("2.5", "NaN", ".5"), listOf("2.5", "-.1", ".5"),
+            listOf("2.5", ".5", "1.1"), listOf("2.5", ".5"))) {
+            assertNull(PhotoZoomAnchor.restoreForPage(identity, identity + transform))
+        }
+        val viewport = PhotoViewportGeometry(400, 800, 400, 600)
+        assertEquals(PhotoZoomAnchor.Fit, viewport.anchorFor(1.01f, 120f, -180f))
+        assertEquals(PhotoViewportPan(0f, 0f), viewport.panFor(PhotoZoomAnchor.Fit))
+    }
 }

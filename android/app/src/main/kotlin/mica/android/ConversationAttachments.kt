@@ -53,6 +53,8 @@ internal fun ConversationAttachments(
             PhotoViewer(
                 photos = photos,
                 initialIndex = selectedIndex,
+                album = album,
+                opening = viewerOpening,
                 onDismiss = { viewerIndex = -1 }
             )
         }

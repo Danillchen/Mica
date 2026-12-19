@@ -9,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +37,8 @@ private enum class ViewerLoadState {
 internal fun PhotoViewer(
     photos: List<ChatAttachment.Photo>,
     initialIndex: Int = 0,
+    album: PhotoAlbumIdentity? = null,
+    opening: Long = 0,
     onDismiss: () -> Unit
 ) {
 
@@ -88,9 +92,15 @@ internal fun PhotoViewer(
                 }
             ) { page ->
 
+                val zoomIdentity = remember(album, opening, page) {
+                    album?.saveOpenPhoto(page)?.takeIf { it.isNotEmpty() }?.let {
+                        listOf("photo-zoom-v1", opening.toString()) + it
+                    }
+                }
                 ViewerImage(
                     photo = photos[page],
                     modifier = Modifier.fillMaxSize(),
+                    zoomIdentity = zoomIdentity,
                     onBackgroundTap = onDismiss,
                     onZoomChanged = { zoomed ->
                         if (zoomed) {
@@ -170,9 +180,22 @@ internal fun PhotoViewer(
 internal fun ViewerImage(
     photo: ChatAttachment.Photo,
     modifier: Modifier = Modifier,
+    zoomIdentity: List<String>? = null,
     onZoomChanged: (Boolean) -> Unit = {},
     onBackgroundTap: () -> Unit = {}
 ) {
+
+    val zoomState = key(photo.id, zoomIdentity) {
+        if (zoomIdentity == null) remember { mutableStateOf(PhotoZoomAnchor.Fit) }
+        else {
+            val saver = remember(zoomIdentity) {
+                listSaver<PhotoZoomAnchor, String>(
+                    save = { it.saveForPage(zoomIdentity) }, restore = { PhotoZoomAnchor.restoreForPage(zoomIdentity, it) }
+                )
+            }
+            rememberSaveable(stateSaver = saver) { mutableStateOf(PhotoZoomAnchor.Fit) }
+        }
+    }
 
     var retryVersion by remember(
         photo.id,
@@ -262,6 +285,7 @@ internal fun ViewerImage(
 
             ZoomablePhoto(
                 bitmap = currentBitmap,
+                zoomState = zoomState,
                 modifier = Modifier.fillMaxSize(),
                 onZoomChanged = onZoomChanged,
                 onBackgroundTap = onBackgroundTap

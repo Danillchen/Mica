@@ -21,18 +21,11 @@ import androidx.compose.ui.unit.IntSize
 @Composable
 internal fun ZoomablePhoto(
     bitmap: Bitmap,
+    zoomState: MutableState<PhotoZoomAnchor>,
     modifier: Modifier = Modifier,
     onZoomChanged: (Boolean) -> Unit = {},
     onBackgroundTap: () -> Unit = {}
 ) {
-
-    var scale by remember {
-        mutableFloatStateOf(1f)
-    }
-
-    var offset by remember {
-        mutableStateOf(Offset.Zero)
-    }
 
     var viewport by remember {
         mutableStateOf(IntSize.Zero)
@@ -56,44 +49,29 @@ internal fun ZoomablePhoto(
         return PhotoViewportGeometry(size.width, size.height, current.width, current.height)
     }
 
-    fun clampOffset(position: Offset, zoom: Float): Offset {
-        if (zoom <= 1f) return Offset.Zero
-        val image = geometry(viewport)
-        val maxX = image.horizontalPanLimit(zoom)
-        val maxY = image.verticalPanLimit(zoom)
-        return Offset(position.x.coerceIn(-maxX, maxX), position.y.coerceIn(-maxY, maxY))
-    }
-
     fun updateTransform(
         zoom: Float,
-        position: Offset
+        position: Offset,
+        layout: PhotoViewportGeometry = geometry(viewport)
     ) {
-
-        scale = zoom.coerceIn(1f, 4f)
-
-        if (scale <= 1.01f) {
-            scale = 1f
-            offset = Offset.Zero
-        } else {
-            offset = clampOffset(
-                position,
-                scale
-            )
-        }
-
-        latestZoomCallback(scale > 1f)
+        val previous = zoomState.value
+        val next = layout.anchorFor(zoom, position.x, position.y)
+        zoomState.value = next
+        if (previous.isZoomed != next.isZoomed) latestZoomCallback(next.isZoomed)
     }
 
     fun handleTap(tap: Offset, size: IntSize, doubleTap: Boolean) {
-        val image = geometry(size)
-        when (image.tapAction(tap.x, tap.y, scale, offset.x, offset.y, doubleTap)) {
+        val layout = geometry(size)
+        val anchor = zoomState.value
+        val offset = layout.panFor(anchor)
+        when (layout.tapAction(tap.x, tap.y, anchor.zoom, offset.x, offset.y, doubleTap)) {
             PhotoTapAction.None -> Unit
             PhotoTapAction.Dismiss -> latestBackgroundCallback()
-            PhotoTapAction.Fit -> updateTransform(1f, Offset.Zero)
+            PhotoTapAction.Fit -> updateTransform(1f, Offset.Zero, layout)
             PhotoTapAction.ZoomIn -> {
                 val target = 2.5f
                 val center = Offset(size.width / 2f, size.height / 2f)
-                updateTransform(target, (center - tap) * (target - 1f))
+                updateTransform(target, (center - tap) * (target - 1f), layout)
             }
         }
     }
@@ -102,24 +80,26 @@ internal fun ZoomablePhoto(
         rememberTransformableState {
             zoomChange, panChange, _ ->
 
+            val layout = geometry(viewport)
+            val anchor = zoomState.value
+            val pan = layout.panFor(anchor)
             val newScale =
-                (scale * zoomChange)
+                (anchor.zoom * zoomChange)
                     .coerceIn(1f, 4f)
 
             val ratio =
-                newScale / scale
+                newScale / anchor.zoom
 
             updateTransform(
                 newScale,
-                offset * ratio + panChange
+                Offset(pan.x, pan.y) * ratio + panChange,
+                layout
             )
         }
 
-    LaunchedEffect(viewport, bitmap) {
-        offset = clampOffset(offset, scale)
-    }
-
-    DisposableEffect(Unit) {
+    DisposableEffect(zoomState) {
+        // A restored zoom must lock the pager and swipe-to-dismiss just like a fresh zoom.
+        latestZoomCallback(zoomState.value.isZoomed)
         onDispose {
             latestZoomCallback(false)
         }
@@ -131,7 +111,7 @@ internal fun ZoomablePhoto(
             .onSizeChanged {
                 viewport = it
             }
-            .pointerInput(Unit) {
+            .pointerInput(zoomState) {
 
                 detectTapGestures(
                     onTap = { handleTap(it, size, doubleTap = false) },
@@ -140,7 +120,7 @@ internal fun ZoomablePhoto(
             }
             .transformable(
                 state = transformState,
-                canPan = { scale > 1f },
+                canPan = { zoomState.value.isZoomed },
                 lockRotationOnZoomPan = true
             ),
         contentAlignment = Alignment.Center
@@ -153,8 +133,10 @@ internal fun ZoomablePhoto(
                 .fillMaxSize()
                 .graphicsLayer {
 
-                    scaleX = scale
-                    scaleY = scale
+                    val anchor = zoomState.value
+                    val offset = geometry(viewport).panFor(anchor)
+                    scaleX = anchor.zoom
+                    scaleY = anchor.zoom
 
                     translationX = offset.x
                     translationY = offset.y
