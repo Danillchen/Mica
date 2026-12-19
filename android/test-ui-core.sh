@@ -2,7 +2,7 @@
 # Offline Kotlin/JUnit tests for Android-independent client UI state. See TEST_UI_CORE.md.
 set -euo pipefail
 
-groups=(VoicePreviewPlayback PollDraft PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation PhotoViewportGeometry PendingPollVote ComposerTextChange ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar TimelineEndControl TimelineAutoFollow)
+groups=(VoicePreviewPlayback PollDraft PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation PhotoViewportGeometry PendingPollVote ComposerTextChange ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar TimelineEndControl TimelineAutoFollow TimelineMessageJump)
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 check_only=false

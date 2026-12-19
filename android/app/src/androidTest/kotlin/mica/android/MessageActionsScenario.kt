@@ -96,11 +96,18 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     click("Ответить")
                     waitFor("Ответ • Вы")
                     waitFor("Отменить ответ")
-                    waitUntil("reply banner describes its jump action") {
-                        nodes().any { row -> row.actionList.any {
-                            it.id == AccessibilityNodeInfo.ACTION_CLICK &&
-                                it.label?.toString() == "Перейти к исходному сообщению"
-                        } }
+                    waitUntil("reply banner jumps to its original message") {
+                        nodes().firstOrNull { row ->
+                            row.actionList.any {
+                                it.id == AccessibilityNodeInfo.ACTION_CLICK &&
+                                    it.label?.toString() == "Перейти к исходному сообщению"
+                            }
+                        }?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+                    }
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        waitUntil("jump highlights the original message") {
+                            nodes().any { it.stateDescription?.toString() == "Сообщение после перехода" }
+                        }
                     }
                     capture("reply")
                     enter("MICA_TEST_D reply")

@@ -35,8 +35,10 @@ import androidx.compose.ui.text.TextRange
 import mica.network.Sticker
 import mica.network.TextMark
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -47,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -189,19 +192,56 @@ internal fun ConversationScreen(
     val listState = rememberLazyListState()
     // The newest message anchors the bottom even while the IME or action panel resizes the viewport.
     val timeline = remember(state.messages) { state.messages.asReversed() }
+    val latestTimeline by rememberUpdatedState(timeline)
     val calendar = rememberConversationCalendar(screenActive && timeline.isNotEmpty())
     val group = state.chat.kind == mica.network.ChatKind.GROUP
     val scope = rememberCoroutineScope()
+    var pendingJump by remember(state.chat.id) { mutableStateOf<TimelineMessageJump?>(null) }
+    var highlightedJump by remember(state.chat.id) { mutableStateOf<TimelineMessageJump?>(null) }
 
     fun jumpToMessage(id: String) {
-        val index = timeline.indexOfFirst { it.id == id && !it.removed }
-        if (index >= 0) {
-            scope.launch {
-                if (kotlin.math.abs(listState.firstVisibleItemIndex - index) > 8) listState.scrollToItem(index)
-                else listState.animateScrollToItem(index)
-            }
+        if (!screenActive) return
+        highlightedJump = null
+        if (latestTimeline.any { it.id == id && !it.removed }) {
+            pendingJump = TimelineMessageJump(state.chat.id, id)
         } else {
+            pendingJump = null
             if (id.toBigIntegerOrNull() != null) lookup = id
+        }
+    }
+
+    LaunchedEffect(pendingJump, screenActive, state.status) {
+        val request = pendingJump ?: return@LaunchedEffect
+        try {
+            if (!screenActive || state.status != ConversationStatus.Ready) return@LaunchedEffect
+            fun targetIndex() = latestTimeline.indexOfFirst { it.id == request.messageId && !it.removed }
+            fun targetIsVisible(index: Int): Boolean {
+                val layout = listState.layoutInfo
+                val row = layout.visibleItemsInfo.firstOrNull { it.key == request.messageId } ?: return false
+                return request.isVisible(index, row.key, row.index, row.offset, row.size,
+                    layout.viewportStartOffset, layout.viewportEndOffset)
+            }
+            val reached = withTimeoutOrNull(1800L) {
+                repeat(2) { attempt ->
+                    val index = targetIndex()
+                    if (index < 0) return@withTimeoutOrNull false
+                    if (targetIsVisible(index)) return@withTimeoutOrNull true
+                    // A merge can shift the target while the first scroll is in flight.
+                    if (attempt > 0 || kotlin.math.abs(listState.firstVisibleItemIndex - index) > 8)
+                        listState.scrollToItem(index)
+                    else listState.animateScrollToItem(index)
+                }
+                targetIsVisible(targetIndex())
+            } == true
+            if (reached && request.isCurrent(pendingJump, state.chat.id)) {
+                highlightedJump = request
+                delay(1500L)
+            }
+        } finally {
+            if (request.isCurrent(pendingJump, state.chat.id)) {
+                highlightedJump = null
+                pendingJump = null
+            }
         }
     }
 
@@ -262,7 +302,6 @@ internal fun ConversationScreen(
             )
         }
     }
-    val latestTimeline by rememberUpdatedState(timeline)
     val profiles by catalog.people.entries.collectAsState()
     // Resolve only the authors in and around the viewport. Never fetch the whole group.
     LaunchedEffect(state.chat.id, group, screenActive, connection, listState) {
@@ -410,8 +449,12 @@ internal fun ConversationScreen(
             state.chat.pinnedMessage?.let { pin ->
                 Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("Закреплено · ${pin.text}", Modifier.weight(1f).clickable {
-                        if (state.messages.any { it.id == pin.id }) jumpToMessage(pin.id) else lookup = pin.id
+                    BasicText("Закреплено · ${pin.text}", Modifier.weight(1f).clickable(enabled = screenActive) {
+                        if (state.messages.any { it.id == pin.id }) jumpToMessage(pin.id) else {
+                            highlightedJump = null
+                            pendingJump = null
+                            lookup = pin.id
+                        }
                     }.padding(vertical = 10.dp), style = uiStyle(color = Palette.ink, fontSize = 14.sp),
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (canReact) IconControl(Symbol.Close, "Открепить сообщение") { clearActions(); unpin = true }
@@ -523,6 +566,9 @@ internal fun ConversationScreen(
                                             onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
                                             onDetails = { clearActions(); details = message },
                                             selected = message.id in selectedIds || menuMessage?.id == message.id,
+                                            jumpHighlighted = screenActive && highlightedJump?.marksRow(
+                                                state.chat.id, message.id, message.removed
+                                            ) == true,
                                             selectionMode = selected.isNotEmpty(),
                                             onSelect = { toggleSelected(message.id) },
                                             onMenu = if (screenActive && !message.removed) {{
@@ -884,6 +930,7 @@ private fun ConversationBubble(
     onReact: ((String) -> Unit)?,
     onDetails: () -> Unit,
     selected: Boolean,
+    jumpHighlighted: Boolean,
     joinedAbove: Boolean,
     joinedBelow: Boolean,
     author: Participant?,
@@ -985,7 +1032,13 @@ private fun ConversationBubble(
                 .then(gesture)
                 .then(actions)
                 .background(tint, shape)
-                .then(if (selected) Modifier.border(Metrics.hairline, Palette.muted, shape) else Modifier)
+                .then(when {
+                    jumpHighlighted -> Modifier.background(Palette.ink.copy(alpha = .10f), shape)
+                        .border(1.dp, Palette.ink.copy(alpha = .72f), shape)
+                        .semantics { stateDescription = "Сообщение после перехода" }
+                    selected -> Modifier.border(Metrics.hairline, Palette.muted, shape)
+                    else -> Modifier
+                })
                 .padding(
                     horizontal = 12.dp,
                     vertical = 7.dp
