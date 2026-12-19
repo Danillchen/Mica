@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -180,14 +181,32 @@ internal class GalleryScenario(private val test: Instrumentation) {
             click("Закрыть панель вложений")
             waitAbsent("Галерея")
 
+            val stagedPhoto = stagedAttachments(activity).single()
+            check(stagedPhoto.type == OutgoingAttachmentType.Photo)
             selectFixtureDocument()
+            recreateGalleryActivity(activity)
+            waitFor("Заменить вложения?")
+            check(stagedAttachments(activity).map { it.id } == listOf(stagedPhoto.id)) {
+                "Activity recreation replaced the staged photo before the user answered"
+            }
             click("Отмена")
             waitAbsent("Заменить вложения?")
             check(waitFor("Отправить сообщение").isEnabled)
+            check(stagedAttachments(activity).map { it.id } == listOf(stagedPhoto.id)) {
+                "Canceling the restored confirmation did not preserve the original photo"
+            }
+
             selectFixtureDocument()
+            recreateGalleryActivity(activity)
+            waitFor("Заменить вложения?")
+            check(stagedAttachments(activity).map { it.id } == listOf(stagedPhoto.id))
             click("Заменить")
-            waitForNode("attached fixture document") { it.text?.toString()?.contains("mica-e-document.txt") == true }
-            report("document choice, replacement cancellation and confirmation")
+            waitForNode("attached fixture document") { it.text?.toString()?.contains(FIXTURE_DOCUMENT) == true }
+            val stagedDocument = stagedAttachments(activity).single()
+            check(stagedDocument.type == OutgoingAttachmentType.File && stagedDocument.name == FIXTURE_DOCUMENT) {
+                "Confirming the restored dialog did not replace the photo with the selected document"
+            }
+            report("activity recreation preserves the attachment replacement approval; cancel keeps the photo, confirm replaces it")
 
             passed = true
         } catch (error: Throwable) {
@@ -230,11 +249,22 @@ internal class GalleryScenario(private val test: Instrumentation) {
         }
     }
 
+    private fun stagedAttachments(current: AtomicReference<Activity?>): List<OutgoingAttachment> {
+        var result = emptyList<OutgoingAttachment>()
+        test.runOnMainSync {
+            val activity = checkNotNull(current.get()) as MainActivity
+            val model = ViewModelProvider(activity)[ChatsViewModel::class.java]
+            val chat = checkNotNull(model.conversation.value).chat
+            result = model.outgoingAttachments.value[chat.id].orEmpty()
+        }
+        return result
+    }
+
     private fun selectFixtureDocument() {
         click("Прикрепить вложение")
         click("Файлы")
         click("Выбрать файл")
-        val file = "mica-e-document.txt"
+        val file = FIXTURE_DOCUMENT
         SystemClock.sleep(650)
         if (find(file) == null) {
             shellTap(waitForNode("SAF drawer") {
@@ -356,6 +386,10 @@ internal class GalleryScenario(private val test: Instrumentation) {
             check(screenshot.compress(Bitmap.CompressFormat.PNG, 100, it))
         }
         screenshot.recycle()
+    }
+
+    private companion object {
+        const val FIXTURE_DOCUMENT = "mica-e-document.txt"
     }
 }
 
