@@ -11,7 +11,9 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -109,12 +111,17 @@ internal fun MessageContextMenu(
 @Composable
 internal fun ForwardDestinationScreen(
     chats: List<Chat>,
+    notice: String?,
+    pending: Boolean,
+    canConfirm: Boolean,
     onDismiss: () -> Unit,
-    onConfirm: (Chat) -> Unit
+    onConfirm: (String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
     var selection by remember { mutableStateOf(ForwardRecipientSelection()) }
     val latestChats by rememberUpdatedState(chats)
+    val latestPending by rememberUpdatedState(pending)
+    val latestCanConfirm by rememberUpdatedState(canConfirm)
     val latestConfirm by rememberUpdatedState(onConfirm)
     val observed = selection
     val current = observed.resolve(chats, Chat::id, Chat::canWriteMessages)
@@ -123,16 +130,18 @@ internal fun ForwardDestinationScreen(
     }
     val writable = remember(chats) { chats.filter { it.canWriteMessages() }.sortedByDescending { it.isSelf } }
     WorkspacePane("Переслать в чат", onDismiss) {
-        SearchField(query, "Поиск по чатам") { query = it; selection = ForwardRecipientSelection() }
+        SearchField(query, "Поиск по чатам") {
+            if (!latestPending) { query = it; selection = ForwardRecipientSelection() }
+        }
         val filtered = remember(writable, query) { writable.matching(query) }
         if (filtered.isEmpty()) BasicText("Чаты не найдены", style = Type.secondary)
         LazyColumn(Modifier.weight(1f)) {
             items(filtered, key = { it.id }) { chat ->
                 val chosen = current.recipient?.id == chat.id
                 Control(chat.title, {
-                    selection = ForwardRecipientSelection(chat.id)
+                    if (!latestPending) selection = ForwardRecipientSelection(chat.id)
                         .resolve(latestChats, Chat::id, Chat::canWriteMessages).selection
-                }, Modifier.fillMaxWidth(), selected = chosen) {
+                }, Modifier.fillMaxWidth(), enabled = !pending, selected = chosen) {
                     Row(Modifier.fillMaxWidth().padding(Metrics.gap),
                         horizontalArrangement = Arrangement.spacedBy(Metrics.inset),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -146,13 +155,18 @@ internal fun ForwardDestinationScreen(
             }
         }
         DividerLine()
+        if (notice != null) {
+            BasicText(notice,
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.secondary)
+        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             MessageActionText("Отмена", onDismiss)
             MessageActionText("Переслать", {
+                if (!latestCanConfirm) return@MessageActionText
                 val confirmed = selection.resolve(latestChats, Chat::id, Chat::canWriteMessages)
                 selection = confirmed.selection
-                confirmed.recipient?.let(latestConfirm)
-            }, enabled = current.recipient != null)
+                confirmed.recipient?.id?.let(latestConfirm)
+            }, enabled = canConfirm && current.recipient != null)
         }
     }
 }

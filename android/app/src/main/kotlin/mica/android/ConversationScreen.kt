@@ -98,7 +98,8 @@ internal fun ConversationScreen(
     onCancelMode: () -> Unit,
     deleteScope: ConversationDeleteScope?,
     onDeleteMessages: (ConfirmedConversationDelete) -> Unit,
-    onForwardMessages: (List<ConversationMessage>, Chat) -> Unit,
+    forwardScope: ForwardSourceScope?,
+    onForwardMessages: (ForwardSourceScope, Set<String>, String, Boolean) -> ForwardSubmission?,
     catalog: MessageCatalog,
     pendingReactionIds: Set<String>,
     onReact: (String, String) -> Boolean,
@@ -146,7 +147,16 @@ internal fun ConversationScreen(
     var textSelection by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
-    var forwardIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
+    var pendingForward by remember(state.chat.id) { mutableStateOf<ForwardMessagePrompt?>(null) }
+    val displayedForwardSource = ForwardSourceScope(state.chat.id, deliveryConversationInstance, deliveryAccountId)
+    val latestForwardScope by rememberUpdatedState(forwardScope)
+    fun openForward(ids: Set<String>) {
+        val source = forwardScope ?: return
+        if (screenActive && latestForwardScope == source) pendingForward = ForwardMessagePrompt.open(source, ids)
+    }
+    fun dismissForward(prompt: ForwardMessagePrompt) {
+        if (pendingForward === prompt) pendingForward = null
+    }
     var pendingDelete by remember(state.chat.id) { mutableStateOf<ConversationDeletePrompt?>(null) }
     val latestDeleteScope by rememberUpdatedState(deleteScope)
     val latestDeleteAction by rememberUpdatedState(onDeleteMessages)
@@ -251,14 +261,17 @@ internal fun ConversationScreen(
     )
     val confirmsMissingMessages = timelineReady && !state.refreshing
     val requestedSelection = selectedIds
-    val requestedForward = forwardIds
+    val requestedForward = pendingForward
+    val requestedForwardIds = requestedForward?.messageIds.orEmpty()
     val requestedDelete = pendingDelete
     val requestedDeleteIds = requestedDelete?.idSet.orEmpty()
     fun resolveSelection(ids: Set<String>) = resolveConversationSelection(
         ids, canonicalPresentation, confirmsMissingMessages, ConversationMessage::id, ConversationMessage::removed
     )
     val selection = remember(canonicalPresentation, requestedSelection, confirmsMissingMessages) { resolveSelection(requestedSelection) }
-    val forwardSelection = remember(canonicalPresentation, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
+    val forwardSelection = remember(canonicalPresentation, requestedForwardIds, confirmsMissingMessages) {
+        resolveSelection(requestedForwardIds)
+    }
     val deleteSelection = remember(canonicalPresentation, requestedDeleteIds, confirmsMissingMessages) {
         resolveSelection(requestedDeleteIds)
     }
@@ -309,16 +322,18 @@ internal fun ConversationScreen(
         }
     }
     // A confirmation applies to the original set, never silently to a smaller set after a deletion.
-    val forward = if (timelineReady && screenActive) forwardSelection.completeActionTargets(requestedForward).orEmpty()
-        else emptyList()
+    val forwardPane = requestedForward?.takeIf {
+        screenActive && it.source == displayedForwardSource
+    }
     val deleting = if (timelineReady && screenActive && requestedDelete?.canConfirm(deleteScope) == true)
         deleteSelection.completeActionTargets(requestedDeleteIds).orEmpty()
         else emptyList()
-    if (selection.retainedIds != requestedSelection || forwardSelection.retainedIds != requestedForward) SideEffect {
+    if (selection.retainedIds != requestedSelection) SideEffect {
         if (selectedIds == requestedSelection && selection.retainedIds != requestedSelection)
             selectedIds = selection.retainedIds
-        if (forwardIds == requestedForward && forwardSelection.retainedIds != requestedForward)
-            forwardIds = emptySet()
+    }
+    if (requestedForward != null && requestedForward.source != displayedForwardSource) SideEffect {
+        dismissForward(requestedForward)
     }
     if (requestedDelete != null && (requestedDelete.isObsolete(deleteScope) ||
             deleteSelection.retainedIds != requestedDeleteIds)) SideEffect {
@@ -369,7 +384,7 @@ internal fun ConversationScreen(
             auxiliaryLookup = null
             clearActions()
             selectedIds = emptySet()
-            forwardIds = emptySet()
+            pendingForward = null
         }
     }
 
@@ -500,14 +515,44 @@ internal fun ConversationScreen(
         else if (currentSelection(setOf(id)).visible.isNotEmpty()) selectedIds = selectedIds + id
     }
 
-    if (forward.isNotEmpty()) {
-        ForwardDestinationScreen(destinationChats, onDismiss = { forwardIds = emptySet() }) { destination ->
-            val current = currentSelection(requestedForward).completeActionTargets(requestedForward)
-            if (forwardIds == requestedForward && current != null) {
-                onForwardMessages(current, destination)
-                selectedIds = emptySet()
+    forwardPane?.let { prompt ->
+        key(prompt) {
+            var submission by remember { mutableStateOf<ForwardSubmission?>(null) }
+            val active = submission
+            val phase = active?.phase?.collectAsState()?.value
+            DisposableEffect(active) { onDispose { active?.attempt?.cancelIfQueued() } }
+            fun closeCurrentForward() {
+                if (pendingForward !== prompt) return
+                val attempt = submission?.attempt
+                attempt?.cancelIfQueued()
+                if (attempt?.phase == ForwardDispatchPhase.Attempted) selectedIds = emptySet()
+                dismissForward(prompt)
             }
-            forwardIds = emptySet()
+            if (phase == ForwardDispatchPhase.Attempted) SideEffect {
+                if (submission === active) closeCurrentForward()
+            }
+            val connected = connection == Connection.Ready
+            val sourceAvailable = timelineReady && forwardSelection.completeActionTargets(prompt.messageIds)
+                ?.all { messageActionRights(state.chat, it).forward } == true
+            val pending = phase?.blocksConfirmation == true
+            val notice = when {
+                phase == ForwardDispatchPhase.Queued -> "Ожидаем начала пересылки…"
+                !sourceAvailable -> "Выбранные сообщения недоступны. Выберите их заново."
+                phase == ForwardDispatchPhase.NotAttempted -> "Пересылка не началась. Проверьте подключение и выбор чата."
+                !connected -> "Дождитесь подключения, чтобы переслать сообщения."
+                else -> null
+            }
+            ForwardDestinationScreen(destinationChats, notice = notice, pending = pending,
+                canConfirm = sourceAvailable && !pending && prompt.source.canConfirm(forwardScope, connected),
+                onDismiss = ::closeCurrentForward) { destinationId ->
+                val current = currentSelection(prompt.messageIds).completeActionTargets(prompt.messageIds)
+                if (pendingForward === prompt && current != null &&
+                    submission?.attempt?.phase?.blocksConfirmation != true &&
+                    prompt.source.canConfirm(latestForwardScope, connected) &&
+                    current.all { messageActionRights(state.chat, it).forward }) {
+                    onForwardMessages(prompt.source, prompt.messageIds, destinationId, false)?.let { submission = it }
+                }
+            }
         }
     }
     val returnToLatestOffset = with(LocalDensity.current) { 64.dp.roundToPx() }
@@ -546,7 +591,7 @@ internal fun ConversationScreen(
     }
     val latestViewed by rememberUpdatedState(onMessageViewed)
     val covered = localSearch.query != null || auxiliaryLookup != null ||
-        (pollEditor && pollDraftAvailable) || forward.isNotEmpty() || sheetOpen
+        (pollEditor && pollDraftAvailable) || forwardPane != null || sheetOpen
     val ready = state.status == ConversationStatus.Ready
     val allowReceipts = screenActive && !state.refreshing && !ghostMode && !covered && ready && !state.chat.isSelf
     LaunchedEffect(state.chat.id, allowReceipts) {
@@ -669,7 +714,7 @@ internal fun ConversationScreen(
                         selectedIds = emptySet()
                     }
                     if (selectedRights.all { it.forward }) IconControl(Symbol.Forward, "Переслать") {
-                        forwardIds = selection.visibleIds
+                        openForward(selection.visibleIds)
                     }
                     if (selectedRights.all { it.delete }) IconControl(Symbol.Delete, "Удалить", color = Palette.danger) {
                         openDelete(selected.map(ConversationMessage::id))
@@ -963,11 +1008,11 @@ internal fun ConversationScreen(
                         { directStickerPicker = DirectStickerPicker(id, fieldAtMenuOpen) }
                     },
                     onDismiss = { menuId = null; menuField = null }, onReply = { onReply(message) },
-                    onCopy = { copyMessages(listOf(message)) }, onForward = { forwardIds = setOf(message.id) },
+                    onCopy = { copyMessages(listOf(message)) }, onForward = { openForward(setOf(message.id)) },
                     onEdit = { onEdit(message) }, onDelete = { openDelete(listOf(message.id)) },
                     onSelect = { toggleSelected(message.id) },
                     onSave = favorite?.takeIf { rights.forward && connection == Connection.Ready }?.let { saved ->
-                        { onForwardMessages(listOf(message), saved) }
+                        { forwardScope?.let { onForwardMessages(it, setOf(message.id), saved.id, true) } }
                     },
                     onShare = message.text?.takeIf { rights.copy }?.let { body ->
                         { shareMessageText(context, body) }

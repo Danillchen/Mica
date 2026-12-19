@@ -34,6 +34,12 @@ internal enum class Connection(val title: String) {
     Reconnecting("Переподключение…"), Offline("Нет соединения"), Failed("Ошибка соединения"), Ready(MicaApplication.NAME)
 }
 
+internal class ForwardSubmission(ids: Set<String>) {
+    private val updates = MutableStateFlow(ForwardDispatchPhase.Queued)
+    val phase = updates.asStateFlow()
+    val attempt = ForwardDispatchAttempt(ids) { updates.value = it }
+}
+
 internal fun ConversationStatus?.attachmentPickerHistory(): AttachmentPickerHistory = when (this) {
     ConversationStatus.Ready -> AttachmentPickerHistory.Ready
     ConversationStatus.Error -> AttachmentPickerHistory.Failed
@@ -796,6 +802,7 @@ internal class ChatRepository(
         forwardFrom: Pair<java.math.BigInteger, java.math.BigInteger>? = null,
         marks: List<TextMark> = emptyList(),
         delivery: Delivery = Delivery(),
+        onDispatchAttempt: () -> Boolean = { true },
         dispatchAllowed: () -> Boolean = { true }
     ): MessageSendResult = sendLock.withLock {
 
@@ -845,13 +852,12 @@ internal class ChatRepository(
                 if (delivery.whenMillis != null && delivery.whenMillis <= System.currentTimeMillis()) {
                     return@runInterruptible MessageSendResult(SendState.REJECTED)
                 }
+                val request = if (forwardFrom == null)
+                    ChatSend.requestBody(chatId, text, cid, attachments, replyId, marks, delivery)
+                else ChatMessageActions.forwardBody(chatId, forwardFrom.first, forwardFrom.second, cid)
+                if (!onDispatchAttempt()) return@runInterruptible MessageSendResult(SendState.REJECTED)
                 submitted = true
-                val pending = active.request(
-                    ChatSend.OPCODE,
-                    if (forwardFrom == null) ChatSend.requestBody(chatId, text, cid, attachments, replyId, marks, delivery)
-                    else ChatMessageActions.forwardBody(chatId, forwardFrom.first, forwardFrom.second, cid),
-                    10000
-                )
+                val pending = active.request(ChatSend.OPCODE, request, 10000)
 
                 val reply = try {
                     pending.get(
@@ -947,7 +953,8 @@ internal class ChatRepository(
     }
 
     suspend fun forwardMessages(source: Chat, destination: Chat, messages: List<ConversationMessage>,
-                                dispatchAllowed: () -> Boolean,
+                                dispatchAllowed: (String) -> Boolean,
+                                onDispatchAttempt: () -> Boolean,
                                 onConfirmed: (ConversationMessage) -> Unit): Pair<Int, SendState> {
         val active = network ?: return 0 to SendState.REJECTED
         val from = source.id.toBigIntegerOrNull() ?: return 0 to SendState.REJECTED
@@ -956,7 +963,8 @@ internal class ChatRepository(
         for (message in messages) {
             val id = message.id.toBigIntegerOrNull() ?: return count to SendState.REJECTED
             val result = sendText(destination, "", expectedNetwork = active, forwardFrom = from to id,
-                dispatchAllowed = dispatchAllowed)
+                dispatchAllowed = { dispatchAllowed(message.id) },
+                onDispatchAttempt = { dispatchAllowed(message.id) && onDispatchAttempt() })
             if (result.state != SendState.ACCEPTED) return count to result.state
             count++
             if (result.message == null) needsHistory = true else onConfirmed(result.message)
@@ -3177,47 +3185,78 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun forwardMessages(messages: List<ConversationMessage>, destination: Chat) {
-        val opened = conversationFlow.value ?: return
-        val chat = opened.chat
-        val selected = opened.messages.filter { current -> messages.any { it.id == current.id } }
-        if (selected.isEmpty() || selected.size != messages.distinctBy { it.id }.size ||
-            selected.any { !messageActionRights(chat, it).forward }) return
+    fun renderedForwardScope(shown: ConversationState, accountId: String?, opening: Long): ForwardSourceScope? {
+        val screen = state.value
+        if (!screen.hasSnapshot || screen.localAccountId != accountId || conversationFlow.value !== shown ||
+            opening != conversationGeneration) return null
+        return ForwardSourceScope(shown.chat.id, opening, accountId)
+    }
+
+    fun forwardMessages(source: ForwardSourceScope, messageIds: Set<String>, destinationId: String,
+                        standalone: Boolean): ForwardSubmission? {
+        val opened = conversationFlow.value ?: return null
         val snapshot = state.value
-        val recipient = ForwardRecipientSelection(destination.id)
+        val currentScope = ForwardSourceScope(opened.chat.id, conversationGeneration, snapshot.localAccountId)
+        if (!snapshot.hasSnapshot || opened.status != ConversationStatus.Ready || source != currentScope) return null
+        if (!source.canConfirm(currentScope, snapshot.connection == Connection.Ready)) {
+            actionNotice("Дождитесь подключения, чтобы переслать сообщения.")
+            return null
+        }
+        val chat = opened.chat
+        val selected = opened.messages.filter { it.id in messageIds }
+        if (selected.isEmpty() || selected.size != messageIds.size || selected.map { it.id }.toSet() != messageIds ||
+            selected.any { !messageActionRights(chat, it).forward || repository.hasObservedRemoval(chat.id, it.id) }) return null
+        val recipient = ForwardRecipientSelection(destinationId)
         fun resolveRecipient(current: ChatScreen) =
             recipient.resolve(current.chats, Chat::id, Chat::canWriteMessages).recipient
         val currentDestination = resolveRecipient(snapshot)
         if (currentDestination == null) {
             actionNotice("Этот чат больше недоступен для пересылки.")
-            return
+            return null
         }
         fun sameForwardSession(current: ChatScreen): Boolean =
             current.sessionEpoch == snapshot.sessionEpoch && current.localAccountId == snapshot.localAccountId &&
                 current.hasSnapshot && current.connection == Connection.Ready
 
-        fun recipientStillWritable(): Boolean {
+        val submission = ForwardSubmission(messageIds)
+        fun canDispatch(messageId: String): Boolean {
             val current = state.value
-            return sameForwardSession(current) && resolveRecipient(current) != null
+            if (!sameForwardSession(current) || resolveRecipient(current) == null) return false
+            val visibleSource = conversationFlow.value?.takeIf { it.chat.id == chat.id }
+            if (!standalone && submission.attempt.phase == ForwardDispatchPhase.Queued &&
+                (visibleSource == null || conversationGeneration != source.opening)) return false
+            val visibleRemovals = visibleSource?.messages.orEmpty().asSequence().filter { it.removed }
+                .map(ConversationMessage::id).toSet()
+            return submission.attempt.allowsNext(messageId) { id ->
+                id in visibleRemovals || repository.hasObservedRemoval(chat.id, id)
+            } && sameForwardSession(state.value)
         }
         val key = "forward:${chat.id}:${currentDestination.id}:${selected.joinToString(",") { it.id }}"
-        operate(key) {
-            val (count, result) = repository.forwardMessages(chat, currentDestination, selected,
-                dispatchAllowed = ::recipientStillWritable) { confirmed ->
-                if (sameForwardSession(state.value)) {
-                    applyConversationEvent(ConversationEvent(currentDestination.id, confirmed))
-                    repository.updateConfirmedPreview(currentDestination.id, confirmed)
+        val admitted = operate(key) {
+            try {
+                val (count, result) = repository.forwardMessages(chat, currentDestination, selected,
+                    dispatchAllowed = ::canDispatch, onDispatchAttempt = submission.attempt::markDispatchAttempt) { confirmed ->
+                    if (sameForwardSession(state.value)) {
+                        applyConversationEvent(ConversationEvent(currentDestination.id, confirmed))
+                        repository.updateConfirmedPreview(currentDestination.id, confirmed)
+                    }
+                }
+                if (submission.attempt.phase != ForwardDispatchPhase.Attempted) return@operate null
+                if (currentDestination.isSelf && result == SendState.ACCEPTED && count == selected.size) {
+                    actionNotice("Сохранено в избранном")
+                }
+                if (count > 0 && result != SendState.ACCEPTED) {
+                    uncertainOperations.add(key)
+                    actionNotice("Переслано: $count из ${selected.size}. Проверьте чат назначения.")
+                }
+                result
+            } finally {
+                if (submission.attempt.finishWithoutAttempt() && standalone && state.value.localAccountId == source.accountId) {
+                    actionNotice("Пересылка не началась.")
                 }
             }
-            if (currentDestination.isSelf && result == SendState.ACCEPTED && count == selected.size) {
-                actionNotice("Сохранено в избранном")
-            }
-            if (count > 0 && result != SendState.ACCEPTED) {
-                uncertainOperations.add(key)
-                actionNotice("Переслано: $count из ${selected.size}. Проверьте чат назначения.")
-            }
-            result
         }
+        return submission.takeIf { admitted }
     }
 
     fun sendCurrentMessage(scope: ConversationComposerScope, reply: ReplyTargetIntent?) {

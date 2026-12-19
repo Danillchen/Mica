@@ -645,6 +645,7 @@ class MainActivity : ComponentActivity() {
                                 onCancelMode = { model.cancelComposerMode(composerScope) },
                                 deleteScope = deleteScope,
                                 onDeleteMessages = model::deleteMessages,
+                                forwardScope = model.renderedForwardScope(active, deliveryAccountId, deliveryInstance),
                                 onForwardMessages = model::forwardMessages,
                                 catalog = model.messageCatalog,
                                 pendingReactionIds = remember(pendingReactions, reactionScope, active.chat.id) {
