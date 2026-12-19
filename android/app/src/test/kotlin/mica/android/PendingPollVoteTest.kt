@@ -40,4 +40,33 @@ class PendingPollVoteTest {
             assertEquals(first, choosePollAnswer(confirmed, 2L))
         }
     }
+
+    @Test fun savedChoiceRestoresOnlyForItsExactChatMessageAndPoll() {
+        val identity = PollVoteIdentity("chat-a", "message-a", 7L)
+        val withBaseline = PendingPollVote(setOf(5L, 3L), setOf(11L))
+        val saved = withBaseline.saveFor(identity)
+        assertEquals(withBaseline, PendingPollVote.restoreFor(identity, saved))
+        assertNull(PendingPollVote.restoreFor(identity.copy(chatId = "chat-b"), saved))
+        assertNull(PendingPollVote.restoreFor(identity.copy(messageId = "message-b"), saved))
+        assertNull(PendingPollVote.restoreFor(identity.copy(pollId = 8L), saved))
+        assertNull(PendingPollVote.restoreFor(identity, saved.take(3)))
+        assertNull(PendingPollVote.restoreFor(identity, saved + "not-an-answer-id"))
+    }
+
+    @Test fun incompletePreviewDoesNotDiscardRestoredChoiceBeforeOptionsLoad() {
+        val identity = PollVoteIdentity("chat-a", "message-a", 7L)
+        val restored = checkNotNull(PendingPollVote.restoreFor(identity, pending.saveFor(identity)))
+        assertFalse(restored.validFor(emptySet(), emptySet(), closed = false))
+        assertFalse(restored.invalidatedBy(emptySet(), emptySet(), closed = false))
+        assertTrue(restored.validFor(setOf(1L), setOf(1L, 2L), closed = false))
+        assertTrue(restored.invalidatedBy(setOf(1L), setOf(1L, 3L), closed = false))
+        assertTrue(restored.invalidatedBy(setOf(2L), setOf(1L, 2L), closed = false))
+        assertTrue(restored.invalidatedBy(emptySet(), emptySet(), closed = true))
+    }
+
+    @Test fun emptyOrAlreadyConfirmedChoiceDoesNotRestoreAsPending() {
+        val identity = PollVoteIdentity("chat-a", "message-a", 7L)
+        assertNull(PendingPollVote.restoreFor(identity, emptyList()))
+        assertNull(PendingPollVote.restoreFor(identity, PendingPollVote(setOf(2L), setOf(2L)).saveFor(identity)))
+    }
 }

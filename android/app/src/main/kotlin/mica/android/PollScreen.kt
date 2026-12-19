@@ -335,6 +335,8 @@ private fun PollInput(
     )
 }
 
+private val PendingPollSelectionSaver = listSaver<List<String>, String>(save = { it }, restore = { it })
+
 @Composable
 internal fun PollCard(chat: Chat, messageId: String, initial: ChatPoll, catalog: MessageCatalog, interactive: Boolean) {
     key(chat.id, messageId, initial.id) {
@@ -348,12 +350,20 @@ private fun PollCardContent(chat: Chat, messageId: String, initial: ChatPoll, ca
     val confirmed = poll.options.filter { it.mine }.mapTo(mutableSetOf()) { it.id }
     val available = poll.options.mapTo(mutableSetOf()) { it.id }
     val closed = poll.settings and 8 != 0
-    var pending by remember { mutableStateOf<PendingPollVote?>(null) }
-    val observed = pending
+    val identity = remember(chat.id, messageId, initial.id) { PollVoteIdentity(chat.id, messageId, initial.id) }
+    var savedPending by rememberSaveable(stateSaver = PendingPollSelectionSaver) {
+        mutableStateOf(emptyList<String>())
+    }
+    var submitted by remember { mutableStateOf<PendingPollVote?>(null) }
+    val snapshot = savedPending
+    val observed = remember(identity, snapshot) { PendingPollVote.restoreFor(identity, snapshot) }
     val valid = observed?.takeIf { it.validFor(confirmed, available, closed) }
-    val selected = valid?.answers ?: confirmed
-    // Drop invalidated choices permanently, even if an option reappears later.
-    if (observed != null && valid == null) SideEffect { if (pending === observed) pending = null }
+    val inFlight = submitted?.takeIf { it.validFor(confirmed, available, closed) }
+    val selected = (valid ?: inFlight)?.answers ?: confirmed
+    // An empty preview may still be loading. Only discard after real option data disagrees.
+    if (snapshot.isNotEmpty() && (observed == null || observed.invalidatedBy(confirmed, available, closed))) {
+        SideEffect { if (savedPending === snapshot) savedPending = emptyList() }
+    }
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -375,7 +385,9 @@ private fun PollCardContent(chat: Chat, messageId: String, initial: ChatPoll, ca
         Box(Modifier.fillMaxWidth().padding(top = 6.dp).clip(Metrics.shape)
             .background(Palette.control).semantics { this.selected = chosen }
             .clickable(enabled = open) {
-                pending = choosePollAnswer(confirmed, option.id)
+                if (!loading && !failure) {
+                    savedPending = choosePollAnswer(confirmed, option.id)?.saveFor(identity).orEmpty()
+                }
             }) {
             if (share > 0f) Box(Modifier.matchParentSize()) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(Palette.line))
@@ -394,12 +406,17 @@ private fun PollCardContent(chat: Chat, messageId: String, initial: ChatPoll, ca
         BasicText("Ваш выбор может быть виден другим.", style = uiStyle(color = Palette.muted, fontSize = 12.sp))
         MessageActionText("Проголосовать", {
             if (loading || failure) return@MessageActionText
+            val requested = PendingPollVote.restoreFor(identity, savedPending)
+                ?.takeIf { it.validFor(confirmed, available, closed) } ?: return@MessageActionText
+            // This is now an attempt, not an unsent choice. Never restore it as pending.
+            savedPending = emptyList()
+            submitted = requested
             loading = true
             scope.launch {
-                try { poll = catalog.vote(chat, messageId, poll, selected); pending = null }
+                try { poll = catalog.vote(chat, messageId, poll, requested.answers) }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { failure = true }
-                finally { loading = false }
+                finally { submitted = null; loading = false }
             }
         })
     }
