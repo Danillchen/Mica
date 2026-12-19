@@ -171,8 +171,10 @@ internal class ChatRepository(
         onSending: () -> Unit,
         replyId: java.math.BigInteger? = null,
         marks: List<TextMark> = emptyList(),
-        delivery: Delivery = Delivery()
+        delivery: Delivery = Delivery(),
+        dispatchAllowed: () -> Boolean = { true }
     ): MessageSendResult {
+        if (!dispatchAllowed()) return MessageSendResult(SendState.REJECTED)
         val active = network ?: throw java.io.IOException()
         val account = ownUserId
         fun checkConnection() {
@@ -193,6 +195,7 @@ internal class ChatRepository(
             total <= OutgoingAttachmentLimits.MAX_TOTAL_BYTES)
 
         val uploaded = uploadLock.withLock {
+            if (!dispatchAllowed()) return MessageSendResult(SendState.REJECTED)
             checkConnection()
             withUploadConnection(::checkConnection) {
                 var completed = 0L
@@ -264,7 +267,8 @@ internal class ChatRepository(
         }
         currentCoroutineContext().ensureActive()
         checkConnection()
-        return sendText(chat, text, uploaded, active, onSending, replyId, marks = marks, delivery = delivery)
+        return sendText(chat, text, uploaded, active, onSending, replyId, marks = marks, delivery = delivery,
+            dispatchAllowed = dispatchAllowed)
     }
 
     suspend fun resolveFileDownload(
@@ -2120,7 +2124,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val beforeEvent = conversationFlow.value ?: return
         if (beforeEvent.chat.id != event.chatId) return
         val opened = if (event.message.removed) beforeEvent.closeRemovedEdit(event.chatId, event.message.id)
-            else beforeEvent
+            .clearRemovedReply(ReplyTargetIntent(event.chatId, event.message.id)) else beforeEvent
 
         if (!event.message.edited && !event.message.removed &&
             opened.messages.any { it.id == event.message.id }) return
@@ -2155,8 +2159,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         )
 
         conversationFlow.value = opened.copy(
-            messages = merged,
-            reply = opened.reply?.takeUnless { event.message.removed && it.id == event.message.id }
+            messages = merged
         )
 
         NetDiagnostics.write(
@@ -2207,7 +2210,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
         conversationFlow.value = opened.copy(
             messages = merged
-        ).closeEditWithRemovedRow()
+        ).closeEditWithRemovedRow().clearReplyWithRemovedRow()
 
         NetDiagnostics.write(
             "CONVERSATION_LIVE BUFFER_FLUSH"
@@ -2834,9 +2837,22 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         uploadJobs[chatId]?.cancel()
     }
 
-    fun beginReply(message: ConversationMessage) {
+    private fun ConversationState.clearRemovedReply(removed: ReplyTargetIntent): ConversationState {
+        val target = reply?.let { ReplyTargetIntent(chat.id, it.id) } ?: return this
+        return if (target.retainAfterRemoval(removed) == null) copy(reply = null) else this
+    }
+
+    private fun ConversationState.clearReplyWithRemovedRow(): ConversationState {
+        val id = reply?.id ?: return this
+        return if (messages.any { it.id == id && it.removed }) clearRemovedReply(ReplyTargetIntent(chat.id, id)) else this
+    }
+
+    fun beginReply(chatId: String, generation: Long, messageId: String) {
         val opened = conversationFlow.value ?: return
-        if (opened.sending || !messageActionRights(opened.chat, message).reply) return
+        if (opened.chat.id != chatId || conversationGeneration != generation || opened.sending ||
+            opened.status != ConversationStatus.Ready || repository.hasObservedRemoval(chatId, messageId)) return
+        val message = opened.messages.firstOrNull { it.id == messageId } ?: return
+        if (!messageActionRights(opened.chat, message).reply) return
         conversationFlow.value = opened.copy(
             reply = message, editing = null,
             marks = draftMarks[opened.chat.id].orEmpty(),
@@ -3046,25 +3062,32 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun sendCurrentMessage(chatId: String, generation: Long, editId: String?) {
+    fun sendCurrentMessage(chatId: String, generation: Long, editId: String?, reply: ReplyTargetIntent?) {
         val scope = ConversationComposerScope(chatId, generation, editId)
         val opened = composerState(scope) ?: return
-        if (editId == null) sendMessage(null) else editMessage(scope, opened)
+        if (editId == null) sendMessage(scope, reply) else editMessage(scope, opened)
     }
-    fun sendWithOptions(delivery: Delivery) = sendMessage(null, delivery = delivery)
-    fun sendPoll(chatId: String, poll: Value.Object) {
+    fun sendWithOptions(chatId: String, generation: Long, reply: ReplyTargetIntent?, delivery: Delivery) =
+        sendMessage(ConversationComposerScope(chatId, generation, null), reply, delivery = delivery)
+
+    fun sendPoll(chatId: String, generation: Long, reply: ReplyTargetIntent?, poll: Value.Object) {
         if (pollSubmissionsFlow.value[chatId]?.canSubmit == false) return
         if (pollDraftTarget(chatId) == null) return
         if (state.value.connection != Connection.Ready) {
             updatePollSubmission(chatId) { it.start(available = false) }
             return
         }
-        sendMessage(null, poll = poll)
+        sendMessage(ConversationComposerScope(chatId, generation, null), reply, poll = poll)
     }
-    fun sendSticker(sticker: Sticker) = sendMessage(sticker)
 
-    private fun sendMessage(sticker: Sticker?, poll: Value.Object? = null, delivery: Delivery = Delivery()) {
-        val current = conversationFlow.value ?: return
+    fun sendSticker(chatId: String, generation: Long, reply: ReplyTargetIntent?, sticker: Sticker) =
+        sendMessage(ConversationComposerScope(chatId, generation, null), reply, sticker = sticker)
+
+    private fun sendMessage(
+        scope: ConversationComposerScope, requestedReply: ReplyTargetIntent?, sticker: Sticker? = null,
+        poll: Value.Object? = null, delivery: Delivery = Delivery()
+    ) {
+        val current = composerState(scope) ?: return
         val chat = current.chat
         val chatId = chat.id
         val standalone = sticker != null || poll != null
@@ -3078,7 +3101,38 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             return
         }
         val text = if (!standalone) current.draft else ""
-        val replyId = current.reply?.id?.toBigIntegerOrNull()
+        val startingSession = state.value
+        fun replyDecision(active: ConversationState?): ReplyDispatchDecision =
+            replyDispatchDecision(requestedReply, active?.chat?.id, active?.reply?.id) { target ->
+                active?.messages?.any { it.id == target.messageId && it.removed } == true ||
+                    repository.hasObservedRemoval(target.chatId, target.messageId)
+            }
+        fun reportMissingReply() {
+            if (composerState(scope) == null || requestedReply == null) return
+            val active = conversationFlow.value ?: return
+            conversationFlow.value = active.clearRemovedReply(requestedReply)
+            actionNotice("Сообщение для ответа удалено. Черновик сохранён.")
+        }
+
+        when (replyDecision(current)) {
+            ReplyDispatchDecision.TargetRemoved -> { reportMissingReply(); return refusePoll() }
+            ReplyDispatchDecision.ScopeChanged -> return refusePoll()
+            ReplyDispatchDecision.Unquoted -> if (current.reply != null) return refusePoll()
+            ReplyDispatchDecision.Reply -> Unit
+        }
+        val replyId = requestedReply?.let { it.messageId.toBigIntegerOrNull()?.takeIf { id -> id.signum() > 0 }
+            ?: return refusePoll() }
+        val replyRemovedWhileSending = AtomicBoolean(false)
+        fun dispatchAllowed(): Boolean {
+            if (requestedReply == null) return true
+            val active = composerState(scope) ?: return false
+            val latestSession = state.value
+            if (startingSession.sessionEpoch != latestSession.sessionEpoch ||
+                startingSession.localAccountId != latestSession.localAccountId) return false
+            val decision = replyDecision(active)
+            if (decision == ReplyDispatchDecision.TargetRemoved) replyRemovedWhileSending.set(true)
+            return decision == ReplyDispatchDecision.Reply
+        }
         val attachments = outgoingAttachmentsFlow.value[chatId].orEmpty()
         if (chatId in preparingAttachments) return refusePoll()
 
@@ -3135,11 +3189,13 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 val response = if (poll != null) {
                     if (!isCurrentPollDraftAccount(pollDraftAccount)) return@launch
                     repository.sendText(chat, "", listOf(poll), replyId = replyId,
-                        dispatchAllowed = { isCurrentPollDraftAccount(pollDraftAccount) })
+                        dispatchAllowed = { isCurrentPollDraftAccount(pollDraftAccount) && dispatchAllowed() })
                 } else if (sticker != null) {
-                    repository.sendText(chat, "", listOf(MessageFeatures.stickerBody(sticker.id)), replyId = replyId)
+                    repository.sendText(chat, "", listOf(MessageFeatures.stickerBody(sticker.id)), replyId = replyId,
+                        dispatchAllowed = ::dispatchAllowed)
                 } else if (attachments.isEmpty()) {
-                    repository.sendText(chat, text, replyId = replyId, marks = current.marks, delivery = delivery)
+                    repository.sendText(chat, text, replyId = replyId, marks = current.marks, delivery = delivery,
+                        dispatchAllowed = ::dispatchAllowed)
                 } else {
                     repository.sendWithAttachments(
                         getApplication<Application>(), chat, text, attachments,
@@ -3151,12 +3207,18 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                             uploadJobs.remove(chatId)
                             uploadProgressFlow.update { it - chatId }
                         },
-                        replyId = replyId, marks = current.marks, delivery = delivery
+                        replyId = replyId, marks = current.marks, delivery = delivery,
+                        dispatchAllowed = ::dispatchAllowed
                     )
                 }
 
                 if (poll != null && !isCurrentPollDraftAccount(pollDraftAccount)) return@launch
                 val result = response.state
+                if (result == SendState.REJECTED && replyRemovedWhileSending.get()) {
+                    completePoll(PollSubmission.Result.Rejected)
+                    reportMissingReply()
+                    return@launch
+                }
 
                 when (result) {
                     SendState.ACCEPTED,
@@ -3386,7 +3448,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                             keepPreviewReactions(active.messages, messages),
                             recentMessages(chat.id)
                         )
-                    ).closeEditWithRemovedRow()
+                    ).closeEditWithRemovedRow().clearReplyWithRemovedRow()
 
                     flushPendingLiveMessages()
                     loadReactions(latestChat, messages)
@@ -3469,7 +3531,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     loadingOlder = false,
                     hasMore = earlier,
                     olderError = false
-                ).closeEditWithRemovedRow()
+                ).closeEditWithRemovedRow().clearReplyWithRemovedRow()
 
                 flushPendingLiveMessages()
                 loadReactions(current.chat, older)

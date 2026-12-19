@@ -532,6 +532,7 @@ class MainActivity : ComponentActivity() {
                             val deliveryAccountId = screen.localAccountId
                             val deliveryInstance = model.deliveryConversationInstance
                             val editTargetId = active.editing?.id
+                            val replyTarget = active.reply?.let { ReplyTargetIntent(active.chat.id, it.id) }
                             ConversationScreen(
                                 state = active,
                                 deliveryAccountId = deliveryAccountId,
@@ -625,14 +626,14 @@ class MainActivity : ComponentActivity() {
                                 uploadProgress = uploadProgress[active.chat.id],
                                 onCancelUpload = model::cancelUpload,
                                 destinationChats = screen.chats,
-                                onReply = model::beginReply,
+                                onReply = { msg -> model.beginReply(active.chat.id, deliveryInstance, msg.id) },
                                 onEdit = { msg -> model.beginEdit(active.chat.id, deliveryInstance, msg.id) },
                                 onCancelMode = model::cancelMessageMode,
                                 onDeleteMessages = model::deleteMessages,
                                 onForwardMessages = model::forwardMessages,
                                 catalog = model.messageCatalog,
                                 onReact = model::react,
-                                onSendSticker = model::sendSticker,
+                                onSendSticker = { sticker -> model.sendSticker(active.chat.id, deliveryInstance, replyTarget, sticker) },
                                 onMarks = { marks ->
                                     model.updateComposerMarks(active.chat.id, deliveryInstance, editTargetId, marks)
                                 },
@@ -641,7 +642,7 @@ class MainActivity : ComponentActivity() {
                                     if (model.deliveryConversationInstance == deliveryInstance &&
                                         model.conversation.value?.chat?.id == active.chat.id &&
                                         model.state.value.localAccountId == deliveryAccountId
-                                    ) model.sendWithOptions(options)
+                                    ) model.sendWithOptions(active.chat.id, deliveryInstance, replyTarget, options)
                                 },
                                 pollSubmission = pollSubmissions[active.chat.id] ?: PollSubmission.Editing,
                                 pollDraftAvailable = pollTarget != null,
@@ -657,13 +658,13 @@ class MainActivity : ComponentActivity() {
                                     val target = pollTarget
                                     if (target != null && model.pollDraftTarget(active.chat.id) == target &&
                                         model.pollDrafts.value.draftFor(target) == expected
-                                    ) model.sendPoll(active.chat.id, poll)
+                                    ) model.sendPoll(active.chat.id, deliveryInstance, replyTarget, poll)
                                 },
                                 onClearPollSubmission = {
                                     if (pollTarget != null && model.pollDraftTarget(active.chat.id) == pollTarget)
                                         model.clearPollSubmission(active.chat.id)
                                 },
-                                onSend = { model.sendCurrentMessage(active.chat.id, deliveryInstance, editTargetId) }
+                                onSend = { model.sendCurrentMessage(active.chat.id, deliveryInstance, editTargetId, replyTarget) }
                             )
                         }
                     } else {
