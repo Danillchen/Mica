@@ -96,6 +96,12 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     click("Ответить")
                     waitFor("Ответ • Вы")
                     waitFor("Отменить ответ")
+                    waitUntil("reply banner describes its jump action") {
+                        nodes().any { row -> row.actionList.any {
+                            it.id == AccessibilityNodeInfo.ACTION_CLICK &&
+                                it.label?.toString() == "Перейти к исходному сообщению"
+                        } }
+                    }
                     capture("reply")
                     enter("MICA_TEST_D reply")
                     click("Отправить сообщение")
