@@ -55,6 +55,7 @@ internal class AttachmentSheetUiState {
 
 internal class AttachmentGalleryViewModel : ViewModel() {
     private var opening by mutableStateOf<AttachmentSheetOpening<AttachmentSheetUiState>?>(null)
+    val replacement = AttachmentReplacement<Uri>()
 
     fun stateFor(chatId: String): AttachmentSheetUiState? = opening?.forChat(chatId)
 

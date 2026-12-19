@@ -10,6 +10,7 @@ import android.widget.Toast
 import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
             galleryPermissionPending ||
             exportingFile ||
             pendingAttachmentPicker != null ||
-            attachmentReplacementDialog?.isShowing == true
+            attachmentGallery.replacement.forChat(model.conversation.value?.chat?.id) != null
         ) return
 
         refreshGalleryAccess()
@@ -118,6 +119,7 @@ class MainActivity : ComponentActivity() {
 
     private var attachmentReplacementDialog:
         android.app.AlertDialog? = null
+    private var displayedReplacement: AttachmentReplacement.Proposal<android.net.Uri>? = null
 
     private val outgoingPhotoPicker =
         registerForActivityResult(
@@ -165,14 +167,31 @@ class MainActivity : ComponentActivity() {
         uris: List<android.net.Uri>
     ) {
         if (model.conversation.value?.chat?.id != chatId || uris.isEmpty()) return
+        val replacement = attachmentGallery.replacement
+        replacement.discardOtherChat(chatId)
+        if (replacement.forChat(chatId) != null) return
         val existing = model.outgoingAttachments.value[chatId].orEmpty()
         val replacing = requiresAttachmentReplacement(existing.map { it.type }, type)
         if (!replacing) {
             model.prepareOutgoingAttachments(chatId, uris, type)
             return
         }
-        if (attachmentReplacementDialog?.isShowing == true) return
-        val message = when (type) {
+        if (replacement.propose(chatId, type, uris, existing.mapTo(hashSetOf()) { it.id })) {
+            syncAttachmentReplacementDialog()
+        }
+    }
+
+    private fun syncAttachmentReplacementDialog() {
+        val chatId = model.conversation.value?.chat?.id
+        val replacement = attachmentGallery.replacement
+        replacement.discardOtherChat(chatId)
+        val proposal = replacement.forChat(chatId)
+        if (displayedReplacement !== proposal) dismissAttachmentReplacementWindow()
+        if (proposal == null || attachmentReplacementDialog != null || isFinishing || isDestroyed ||
+            !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) return
+
+        val message = when (proposal.type) {
             OutgoingAttachmentType.Photo -> "Заменить вложения фотографиями?"
             OutgoingAttachmentType.Video -> "Заменить вложения видео?"
             OutgoingAttachmentType.File -> "Заменить вложения документами?"
@@ -181,18 +200,56 @@ class MainActivity : ComponentActivity() {
         val dialog = android.app.AlertDialog.Builder(this, R.style.MimpDialog)
             .setTitle("Заменить вложения?")
             .setMessage(message)
-            .setNegativeButton("Отмена", null)
-            .setPositiveButton("Заменить") { _, _ ->
-                model.prepareOutgoingAttachments(chatId, uris, type, replaceExisting = true)
+            .setNegativeButton("Отмена") { _, _ ->
+                if (displayedReplacement === proposal) replacement.cancel(proposal)
             }
+            .setPositiveButton("Заменить", null)
             .create()
         attachmentReplacementDialog = dialog
+        displayedReplacement = proposal
+        dialog.setOnCancelListener {
+            if (displayedReplacement === proposal) replacement.cancel(proposal)
+        }
         dialog.setOnDismissListener {
-            if (attachmentReplacementDialog === dialog) attachmentReplacementDialog = null
+            if (attachmentReplacementDialog === dialog) {
+                attachmentReplacementDialog = null
+                displayedReplacement = null
+            }
         }
         dialog.show()
-        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.setTextColor(Palette.ink.toArgb())
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+            setTextColor(Palette.ink.toArgb())
+            // A transient loading state is not a decision, so do not auto-dismiss this button.
+            setOnClickListener {
+                if (displayedReplacement !== proposal) return@setOnClickListener
+                val current = model.conversation.value
+                val currentChatId = current?.chat?.id
+                val currentIds = model.outgoingAttachments.value[proposal.chatId].orEmpty().mapTo(hashSetOf()) { it.id }
+                if (currentChatId == proposal.chatId && currentIds == proposal.existingIds &&
+                    (current?.status != ConversationStatus.Ready || proposal.chatId in model.preparingAttachmentChats.value)
+                ) {
+                    Toast.makeText(this@MainActivity, "Дождитесь загрузки и попробуйте ещё раз.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val confirmed = replacement.confirm(proposal, currentChatId, currentIds)
+                dismissAttachmentReplacementWindow()
+                if (confirmed != null) {
+                    model.prepareOutgoingAttachments(confirmed.chatId, confirmed.selected, confirmed.type, replaceExisting = true)
+                } else if (currentChatId == proposal.chatId && currentIds != proposal.existingIds) {
+                    Toast.makeText(this@MainActivity, "Вложения изменились. Выберите новые файлы ещё раз.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
         dialog.getButton(android.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Palette.muted.toArgb())
+    }
+
+    private fun dismissAttachmentReplacementWindow() {
+        val dialog = attachmentReplacementDialog ?: return
+        attachmentReplacementDialog = null
+        displayedReplacement = null
+        dialog.setOnCancelListener(null)
+        dialog.setOnDismissListener(null)
+        dialog.dismiss()
     }
 
     private fun selectOutgoingAttachments(chatId: String, type: OutgoingAttachmentType) {
@@ -214,6 +271,7 @@ class MainActivity : ComponentActivity() {
             galleryPermissionPending ||
             exportingFile ||
             pendingAttachmentPicker != null ||
+            attachmentGallery.replacement.forChat(chatId) != null ||
             type == OutgoingAttachmentType.Voice ||
             model.conversation.value?.chat?.id != chatId
         ) return
@@ -480,6 +538,7 @@ class MainActivity : ComponentActivity() {
             val navigationState = rememberSaveableStateHolder()
             LaunchedEffect(conversation?.chat?.id) {
                 attachmentGallery.keepOnly(conversation?.chat?.id)
+                syncAttachmentReplacementDialog()
             }
             if (screen.hasSnapshot && screen.connection != Connection.AuthorizationRequired) {
                 val opened = conversation
@@ -663,6 +722,7 @@ class MainActivity : ComponentActivity() {
 
         refreshGalleryAccess()
         galleryAccessRevision.value++
+        syncAttachmentReplacementDialog()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -675,6 +735,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         model.start()
+    }
+
+    override fun onDestroy() {
+        // Disposing this window must not cancel the retained decision during configuration changes.
+        dismissAttachmentReplacementWindow()
+        super.onDestroy()
     }
 
     override fun onStop() {

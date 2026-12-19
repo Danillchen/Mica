@@ -2,7 +2,7 @@
 # Offline Kotlin/JUnit tests for Android-independent client UI state. See TEST_UI_CORE.md.
 set -euo pipefail
 
-groups=(VoicePreviewPlayback PollDraft PhotoOrientation AttachmentPickerRequest AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation PhotoViewportGeometry PendingPollVote ComposerTextChange ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar)
+groups=(VoicePreviewPlayback PollDraft PhotoOrientation AttachmentPickerRequest AttachmentReplacement AttachmentSheetSession AdjacentChatPin PhotoAlbumIdentity StickerPickerNavigation PhotoViewportGeometry PendingPollVote ComposerTextChange ChatSwipeReveal AttachmentPreparationBatch StickerTagQuery ChatListQuery ConversationCalendar)
 die() { printf '%s\n' "$*" >&2; exit 2; }
 
 check_only=false
@@ -111,8 +111,19 @@ fi
 
 sources=()
 classes=()
+add_source() {
+    local path=$1 present
+    for present in "${sources[@]:-}"; do
+        [[ $present != "$path" ]] || return 0
+    done
+    sources+=("$path")
+}
 for group in "${groups[@]}"; do
-    sources+=("$src/main/kotlin/mica/android/$group.kt" "$src/test/kotlin/mica/android/${group}Test.kt")
+    add_source "$src/main/kotlin/mica/android/$group.kt"
+    add_source "$src/test/kotlin/mica/android/${group}Test.kt"
+    if [[ $group == AttachmentReplacement ]]; then
+        add_source "$src/main/kotlin/mica/android/AttachmentPickerRequest.kt"
+    fi
     classes+=("mica.android.${group}Test")
 done
 for source in "${sources[@]}"; do
