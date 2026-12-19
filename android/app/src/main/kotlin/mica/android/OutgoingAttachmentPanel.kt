@@ -6,7 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -57,14 +57,15 @@ internal fun OutgoingAttachmentPanel(
             Alignment.CenterVertically
     ) {
 
-        items(
+        itemsIndexed(
             items = attachments,
-            key = { it.id }
-        ) { attachment ->
+            key = { _, attachment -> attachment.id }
+        ) { index, attachment ->
 
             OutgoingAttachmentCard(
                 attachment = attachment,
                 removalEnabled = removalEnabled,
+                removalLabel = outgoingAttachmentRemovalLabel(index, attachments.size, attachment.name),
                 onRemove = {
                     onRemove(attachment.id)
                 }
@@ -77,6 +78,7 @@ internal fun OutgoingAttachmentPanel(
 private fun OutgoingAttachmentCard(
     attachment: OutgoingAttachment,
     removalEnabled: Boolean,
+    removalLabel: String,
     onRemove: () -> Unit
 ) {
 
@@ -104,6 +106,7 @@ private fun OutgoingAttachmentCard(
             AttachmentRemoveButton(
                 modifier = Modifier
                     .align(Alignment.TopEnd),
+                label = removalLabel,
                 onClick = onRemove
             )
         }
@@ -228,6 +231,7 @@ private fun OutgoingDocumentCard(
 @Composable
 private fun AttachmentRemoveButton(
     modifier: Modifier = Modifier,
+    label: String,
     onClick: () -> Unit
 ) {
 
@@ -235,8 +239,7 @@ private fun AttachmentRemoveButton(
         modifier = modifier
             .size(44.dp)
             .semantics {
-                contentDescription =
-                    "Удалить вложение"
+                contentDescription = label
             }
             .clickable(
                 role = Role.Button,

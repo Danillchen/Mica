@@ -149,9 +149,27 @@ internal class GalleryScenario(private val test: Instrumentation) {
             report("collapse, swipe down, background and Back")
 
             click("Прикрепить вложение")
-            tap(waitFor("Фотография"))
-            click("Добавить · 1")
+            waitFor("Фотография")
+            val preparedTiles = galleryTiles().take(2)
+            check(preparedTiles.size == 2)
+            preparedTiles.map(::bounds).forEach { check(tap(it.centerX(), it.centerY())) }
+            click("Добавить · 2")
             waitAbsent("Галерея")
+            val firstRemove = waitForNode("first attachment remove") {
+                it.contentDescription?.toString()?.startsWith("Удалить вложение 1 из 2") == true
+            }
+            val secondRemove = waitForNode("second attachment remove") {
+                it.contentDescription?.toString()?.startsWith("Удалить вложение 2 из 2") == true
+            }
+            check(firstRemove.contentDescription != secondRemove.contentDescription)
+            val attachmentIds = stagedAttachments(activity).map { it.id }
+            check(attachmentIds.size == 2)
+            if (!secondRemove.performAction(AccessibilityNodeInfo.ACTION_CLICK)) check(tap(secondRemove))
+            waitFor("Удалить вложение")
+            check(stagedAttachments(activity).map { it.id } == listOf(attachmentIds.first())) {
+                "Accessible removal of the second photo must keep the first one"
+            }
+            report("two staged attachments have distinct accessible remove actions")
             waitFor("Отправить сообщение")
             click("Прикрепить вложение")
             click("Файлы")

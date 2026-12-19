@@ -11,9 +11,6 @@ import android.webkit.MimeTypeMap
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.Lifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -28,6 +25,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -36,9 +36,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
+// Background/offline reconnect states still have the same locally available account snapshot.
+private val ChatScreen.hasExportSnapshot: Boolean
+    get() = hasSnapshot && connection != Connection.AuthorizationRequired
+
 class MainActivity : ComponentActivity() {
     private val model: ChatsViewModel by viewModels()
     private val attachmentGallery: AttachmentGalleryViewModel by viewModels()
+    private val attachmentExport: AttachmentExportViewModel by viewModels()
 
     private var galleryPermissionPending = false
     private val galleryAccessRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -322,111 +327,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var pendingFileExport:
-        AttachmentFileLoader.DownloadedFile? = null
-
-    private var exportingFile = false
+    private val exportingFile: Boolean get() = attachmentExport.busy
 
     private val documentExportLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.StartActivityForResult()
-        ) { result ->
-
-            val source = pendingFileExport
-            pendingFileExport = null
-
-            val destination = result.data?.data
-
-            if (
-                result.resultCode != Activity.RESULT_OK ||
-                destination == null ||
-                source == null
-            ) {
-
-                exportingFile = false
-
-                NetDiagnostics.write(
-                    "FILE_EXPORT CANCELLED"
-                )
-
-                return@registerForActivityResult
-            }
-
-            lifecycleScope.launch {
-
-                try {
-
-                    withContext(Dispatchers.IO) {
-
-                        val directory = java.io.File(
-                            cacheDir,
-                            "mica-attachments"
-                        ).canonicalFile
-
-                        val file =
-                            source.file.canonicalFile
-
-                        check(
-                            file.isFile &&
-                            file.parentFile == directory &&
-                            file.length() == source.size
-                        )
-
-                        contentResolver.openOutputStream(
-                            destination,
-                            "wt"
-                        )?.use { output ->
-
-                            file.inputStream().use { input ->
-
-                                val copied = input.copyTo(
-                                    output,
-                                    64 * 1024
-                                )
-
-                                check(
-                                    copied == source.size
-                                )
-                            }
-
-                            output.flush()
-
-                        } ?: error(
-                            "Destination unavailable"
-                        )
-                    }
-
-                    NetDiagnostics.write(
-                        "FILE_EXPORT COMPLETE"
-                    )
-
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Файл сохранён",
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                } catch (error: CancellationException) {
-
-                    throw error
-
-                } catch (_: Exception) {
-
-                    NetDiagnostics.write(
-                        "FILE_EXPORT FAILED"
-                    )
-
-                    Toast.makeText(
-                        this@MainActivity,
-                        "Не удалось сохранить файл",
-                        Toast.LENGTH_SHORT
-                    ).show()
-
-                } finally {
-
-                    exportingFile = false
-                }
-            }
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val destination = if (result.resultCode == Activity.RESULT_OK) result.data?.data else null
+            // Capture the flow, not this Activity, in the retained writer's snapshot check.
+            val screenState = model.state
+            attachmentExport.pickerReturned(destination) { screenState.value.hasExportSnapshot }
         }
 
     internal fun saveAttachment(
@@ -437,7 +345,8 @@ class MainActivity : ComponentActivity() {
         if (
             exportingFile ||
             pendingAttachmentPicker != null ||
-            galleryPermissionPending
+            galleryPermissionPending ||
+            !model.state.value.hasExportSnapshot
         ) return
 
         if (
@@ -477,12 +386,11 @@ class MainActivity : ComponentActivity() {
             )
         }
 
-        MediaCache.documents(this).retain(downloaded.file)
-        pendingFileExport = downloaded
-        exportingFile = true
+        val request = attachmentExport.begin(downloaded) ?: return
 
         try {
 
+            MediaCache.documents(applicationContext).retain(downloaded.file)
             documentExportLauncher.launch(intent)
 
             NetDiagnostics.write(
@@ -491,8 +399,7 @@ class MainActivity : ComponentActivity() {
 
         } catch (_: Exception) {
 
-            pendingFileExport = null
-            exportingFile = false
+            attachmentExport.launchFailed(request)
 
             NetDiagnostics.write(
                 "FILE_EXPORT PICKER_FAILED"
@@ -506,8 +413,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun resetWithAttachmentExport() {
+        attachmentExport.accountReset()
+        model.reset()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val screenState = model.state
+        attachmentExport.observeSnapshot(screenState.value.hasExportSnapshot)
+        lifecycleScope.launch {
+            screenState.map { it.hasExportSnapshot }.distinctUntilChanged().collect(attachmentExport::observeSnapshot)
+        }
         pendingAttachmentPicker = AttachmentPickerRequest.restore(
             savedInstanceState?.getStringArrayList("mica.pending_attachment_picker")
         )
@@ -701,7 +618,7 @@ class MainActivity : ComponentActivity() {
                         navigationState.SaveableStateProvider("chat-list") {
                             ChatListScreen(
                                 screen,
-                                model::reset,
+                                ::resetWithAttachmentExport,
                                 model::openChat, ghostMode, model::setGhostMode,
                                 showDeletedMessages, model::setShowDeletedMessages
                             )
@@ -719,7 +636,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                AuthorizationScreen(screen, model::submit, model::retry, model::reset)
+                AuthorizationScreen(screen, model::submit, model::retry, ::resetWithAttachmentExport)
             }
         }
         }
@@ -756,7 +673,7 @@ class MainActivity : ComponentActivity() {
 
         if (!isChangingConfigurations) {
 
-            if (exportingFile) {
+            if (model.state.value.hasExportSnapshot && attachmentExport.keepsSession()) {
 
                 NetDiagnostics.write(
                     "LIFECYCLE STOP_DEFERRED FILE_EXPORT"
