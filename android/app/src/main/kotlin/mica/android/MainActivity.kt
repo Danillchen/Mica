@@ -456,6 +456,7 @@ class MainActivity : ComponentActivity() {
             val updateState by appUpdates.state.collectAsStateWithLifecycle()
             val deletedMessagePreviews by model.deletedMessagePreviews.collectAsStateWithLifecycle()
             val pollSubmissions by model.pollSubmissions.collectAsStateWithLifecycle()
+            val pollDrafts by model.pollDrafts.collectAsStateWithLifecycle()
 
             val outgoingAttachments by
                 model.outgoingAttachments
@@ -527,6 +528,7 @@ class MainActivity : ComponentActivity() {
                         val active = opened ?: previousConversation
 
                         if (active != null) {
+                            val pollTarget = model.pollDraftTarget(active.chat.id)
                             ConversationScreen(
                                 state = active,
                                 connection = screen.connection,
@@ -628,8 +630,25 @@ class MainActivity : ComponentActivity() {
                                 onPin = model::pinMessage,
                                 onOptions = model::sendWithOptions,
                                 pollSubmission = pollSubmissions[active.chat.id] ?: PollSubmission.Editing,
-                                onPoll = { poll -> model.sendPoll(active.chat.id, poll) },
-                                onClearPollSubmission = { model.clearPollSubmission(active.chat.id) },
+                                pollDraftAvailable = pollTarget != null,
+                                pollDraft = pollTarget?.let(pollDrafts::draftFor) ?: PollDraft(),
+                                currentPollDraft = {
+                                    pollTarget?.takeIf { model.pollDraftTarget(active.chat.id) == it }?.let {
+                                        model.pollDrafts.value.draftFor(it) ?: PollDraft()
+                                    }
+                                },
+                                onUpdatePollDraft = { change -> pollTarget?.let { model.updatePollDraft(it, change) } },
+                                onDiscardPollDraft = { pollTarget?.let(model::discardPollDraft) == true },
+                                onPoll = { expected, poll ->
+                                    val target = pollTarget
+                                    if (target != null && model.pollDraftTarget(active.chat.id) == target &&
+                                        model.pollDrafts.value.draftFor(target) == expected
+                                    ) model.sendPoll(active.chat.id, poll)
+                                },
+                                onClearPollSubmission = {
+                                    if (pollTarget != null && model.pollDraftTarget(active.chat.id) == pollTarget)
+                                        model.clearPollSubmission(active.chat.id)
+                                },
                                 onSend = model::sendCurrentMessage
                             )
                         }

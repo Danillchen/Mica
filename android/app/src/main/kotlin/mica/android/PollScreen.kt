@@ -35,21 +35,17 @@ import mica.network.*
 import kotlinx.coroutines.launch
 
 private val PollAccent = Color(0xFF9AC7FA)
-internal fun pollDraftSaver(chatId: String) = listSaver<PollDraft, String>(
-    save = { it.saveForChat(chatId) },
-    restore = { PollDraft.restoreForChat(chatId, it) }
-)
-
 @Composable
 internal fun PollEditor(
-    draftState: MutableState<PollDraft>,
+    draft: PollDraft,
+    currentDraft: () -> PollDraft?,
+    onDraftChange: ((PollDraft) -> PollDraft) -> PollDraft?,
     canPublish: Boolean,
     submission: PollSubmission,
-    send: (mica.protocol.Value.Object) -> Unit,
+    send: (PollDraft, mica.protocol.Value.Object) -> Unit,
     reviewHistory: () -> Unit,
     close: () -> Unit
 ) {
-    var draft by draftState
     var discard by rememberSaveable { mutableStateOf(false) }
     var focusOption by remember { mutableStateOf<Int?>(null) }
     var preparationFailed by remember(draft) { mutableStateOf(false) }
@@ -62,7 +58,7 @@ internal fun PollEditor(
         when {
             submission == PollSubmission.Unconfirmed -> reviewHistory()
             !editable -> Unit
-            draft.hasContent -> discard = true
+            currentDraft()?.hasEdits != false -> discard = true
             else -> close()
         }
     }
@@ -124,8 +120,9 @@ internal fun PollEditor(
                         content.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        BasicText("Вопрос и варианты ответа не сохранятся.", style = Type.secondary)
+                        BasicText("Если удалить черновик, вопрос и варианты ответа не сохранятся.", style = Type.secondary)
                         MenuRow("Продолжить редактирование", { discard = false })
+                        MenuRow("Сохранить черновик и закрыть", reviewHistory)
                         MenuRow("Удалить черновик", close, destructive = true, icon = Symbol.Delete)
                     }
                 } else {
@@ -138,7 +135,7 @@ internal fun PollEditor(
                         PollSectionLabel("Вопрос", "${draft.question.length}/${PollDraft.QUESTION_LIMIT}")
                         PollInput(
                             draft.question, "Вопрос", "Что хотите спросить?",
-                            { draft = draft.withQuestion(it) }, Modifier.fillMaxWidth(),
+                            { text -> onDraftChange { it.withQuestion(text) } }, Modifier.fillMaxWidth(),
                             emphasized = true, editable = editable, imeAction = ImeAction.Next
                         )
                         Spacer(Modifier.height(2.dp))
@@ -166,7 +163,7 @@ internal fun PollEditor(
                                     val label = "Вариант ${index + 1}"
                                     PollInput(
                                         option.text, label, label,
-                                        { draft = draft.withOptionText(option.id, it) },
+                                        { text -> onDraftChange { it.withOptionText(option.id, text) } },
                                         Modifier.weight(1f).focusRequester(requester),
                                         duplicate = option.id in duplicates,
                                         editable = editable,
@@ -175,7 +172,7 @@ internal fun PollEditor(
                                     if (draft.canRemove) IconControl(
                                         Symbol.Delete, "Удалить вариант ${index + 1}",
                                         Modifier.size(48.dp), color = Palette.muted, enabled = editable
-                                    ) { draft = draft.removeOption(option.id) }
+                                    ) { onDraftChange { it.removeOption(option.id) } }
                                 }
                             }
                         }
@@ -183,11 +180,13 @@ internal fun PollEditor(
                             Control(
                                 "Добавить вариант",
                                 {
-                                    val next = draft.addOption()
-                                    if (next !== draft) {
-                                        focusOption = next.options.last().id
-                                        draft = next
+                                    var addedId: Int? = null
+                                    val updated = onDraftChange { current ->
+                                        current.addOption().also { next ->
+                                            if (next !== current) addedId = next.options.last().id
+                                        }
                                     }
+                                    if (updated != null) focusOption = addedId
                                 },
                                 Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = editable
                             ) {
@@ -205,9 +204,10 @@ internal fun PollEditor(
                     }
                     DividerLine()
                     PollEditorFooter(issue, submission, preparationFailed, reviewHistory) {
-                        if (issue == null && submission.canSubmit) {
+                        val candidate = currentDraft()
+                        if (candidate != null && candidate.issue(canPublish) == null && submission.canSubmit) {
                             val poll = try {
-                                ChatTools.createPoll(draft.question, draft.answers)
+                                ChatTools.createPoll(candidate.question, candidate.answers)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {
@@ -217,7 +217,7 @@ internal fun PollEditor(
                             if (poll != null) {
                                 preparationFailed = false
                                 keyboard?.hide()
-                                send(poll)
+                                send(candidate, poll)
                             }
                         }
                     }

@@ -127,10 +127,11 @@ internal fun FormatBar(value: TextFieldValue, marks: List<TextMark>, change: (Li
             }
         }
         FeatureButton("Снять стили") {
-            val result = marks.flatMap { m ->
-                if (m.end <= start || m.from >= selection.max) listOf(m) else listOfNotNull(
-                    m.copy(length = start - m.from).takeIf { it.length > 0 },
-                    m.copy(from = selection.max, length = m.end - selection.max).takeIf { it.length > 0 })
+            val result = marks.flatMap { mark ->
+                composerStyleSpansAfterClear(mark.type, mark.from, mark.end, selection.start, selection.end).map { span ->
+                    if (span.start == mark.from && span.end == mark.end) mark
+                    else mark.copy(from = span.start, length = span.end - span.start)
+                }
             }
             change(result)
         }

@@ -102,7 +102,12 @@ internal fun ConversationScreen(
     onPin: (ConversationMessage?, Boolean) -> Unit,
     onOptions: (mica.network.Delivery) -> Unit,
     pollSubmission: PollSubmission,
-    onPoll: (mica.protocol.Value.Object) -> Unit,
+    pollDraftAvailable: Boolean,
+    pollDraft: PollDraft,
+    currentPollDraft: () -> PollDraft?,
+    onUpdatePollDraft: ((PollDraft) -> PollDraft) -> PollDraft?,
+    onDiscardPollDraft: () -> Boolean,
+    onPoll: (PollDraft, mica.protocol.Value.Object) -> Unit,
     onClearPollSubmission: () -> Unit,
     onSend: () -> Unit
 ) {
@@ -126,9 +131,6 @@ internal fun ConversationScreen(
     }
     val pollEditorState = key(state.chat.id) { rememberSaveable { mutableStateOf(false) } }
     var pollEditor by pollEditorState
-    val draftSaver = remember(state.chat.id) { pollDraftSaver(state.chat.id) }
-    val pollDraftState = rememberSaveable(state.chat.id, stateSaver = draftSaver) { mutableStateOf(PollDraft()) }
-    var pollDraft by pollDraftState
     var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var unpin by remember(state.chat.id) { mutableStateOf(false) }
     val draftKey = state.chat.id to state.editing?.id
@@ -351,24 +353,30 @@ internal fun ConversationScreen(
 
     val canPublish = canReact && state.status == ConversationStatus.Ready && !state.sending &&
         state.editing == null && !state.loadingOlder && !state.sendUnconfirmed && !preparingAttachments
-    fun clearPollDraft() {
+    fun discardPollDraft() {
+        if (!onDiscardPollDraft()) return
         keyboard?.hide()
         pollEditor = false
-        pollDraft = PollDraft()
         onClearPollSubmission()
     }
 
     LaunchedEffect(pollSubmission, screenActive) {
-        if (screenActive && pollSubmission.closesEditor) clearPollDraft()
+        if (screenActive && pollSubmission.closesEditor) {
+            keyboard?.hide()
+            pollEditor = false
+            onClearPollSubmission()
+        }
     }
     // Keep the draft open during a reconnect or history load; only publishing is gated.
-    if (pollEditor && screenActive) {
+    if (pollEditor && screenActive && pollDraftAvailable) {
         key(state.chat.id) {
             PollEditor(
-                draftState = pollDraftState,
+                draft = pollDraft,
+                currentDraft = currentPollDraft,
+                onDraftChange = onUpdatePollDraft,
                 canPublish = canPublish, submission = pollSubmission, send = onPoll,
                 reviewHistory = { keyboard?.hide(); pollEditor = false },
-                close = ::clearPollDraft
+                close = ::discardPollDraft
             )
         }
     }
@@ -453,7 +461,8 @@ internal fun ConversationScreen(
         }.collect { ids -> catalog.people.resolve(ids) }
     }
     val latestViewed by rememberUpdatedState(onMessageViewed)
-    val covered = localSearch.query != null || auxiliaryLookup != null || pollEditor || forward.isNotEmpty() || sheetOpen
+    val covered = localSearch.query != null || auxiliaryLookup != null ||
+        (pollEditor && pollDraftAvailable) || forward.isNotEmpty() || sheetOpen
     val ready = state.status == ConversationStatus.Ready
     val allowReceipts = screenActive && !state.refreshing && !ghostMode && !covered && ready && !state.chat.isSelf
     LaunchedEffect(state.chat.id, allowReceipts) {
@@ -609,9 +618,10 @@ internal fun ConversationScreen(
                         localSearch = LocalMessageSearch.open()
                     }, icon = Symbol.Search)
                     MenuRow("Отложенные сообщения", { tools = false; openAuxiliaryLookup("delayed") }, icon = Symbol.Clock)
-                    if (state.chat.canWriteMessages()) MenuRow(if (pollDraft.hasContent) "Черновик опроса" else "Создать опрос", {
+                    if (state.chat.canWriteMessages()) MenuRow(if (pollDraft.hasEdits) "Черновик опроса" else "Создать опрос", {
                         tools = false; pollEditor = true
-                    }, enabled = (canPublish || pollDraft.hasContent) && !pollSubmission.closesEditor, icon = Symbol.Poll)
+                    }, enabled = pollDraftAvailable && (canPublish || pollDraft.hasEdits) &&
+                        !pollSubmission.closesEditor, icon = Symbol.Poll)
                     DividerLine()
                 }
             }

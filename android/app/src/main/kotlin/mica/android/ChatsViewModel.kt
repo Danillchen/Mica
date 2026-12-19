@@ -783,7 +783,8 @@ internal class ChatRepository(
         replyId: java.math.BigInteger? = null,
         forwardFrom: Pair<java.math.BigInteger, java.math.BigInteger>? = null,
         marks: List<TextMark> = emptyList(),
-        delivery: Delivery = Delivery()
+        delivery: Delivery = Delivery(),
+        dispatchAllowed: () -> Boolean = { true }
     ): MessageSendResult = sendLock.withLock {
 
         if (
@@ -800,7 +801,7 @@ internal class ChatRepository(
             ?: return@withLock MessageSendResult(SendState.REJECTED)
 
         if (
-            (expectedNetwork != null && active !== expectedNetwork) ||
+            !dispatchAllowed() || (expectedNetwork != null && active !== expectedNetwork) ||
             stateFlow.value.connection != Connection.Ready ||
             active.state != ConnectionState.OPEN
         ) {
@@ -823,7 +824,7 @@ internal class ChatRepository(
             runInterruptible(Dispatchers.IO) {
 
                 if (
-                    network !== active ||
+                    !dispatchAllowed() || network !== active ||
                     active.state != ConnectionState.OPEN
                 ) {
                     return@runInterruptible MessageSendResult(SendState.REJECTED)
@@ -1671,6 +1672,52 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     val conversation = conversationFlow.asStateFlow()
     private val pollSubmissionsFlow = MutableStateFlow<Map<String, PollSubmission>>(emptyMap())
     val pollSubmissions = pollSubmissionsFlow.asStateFlow()
+    private val pollDraftsFlow = MutableStateFlow(ConversationPollDraftStore())
+    val pollDrafts = pollDraftsFlow.asStateFlow()
+    private var pollDraftAccountLifetime = 0L
+
+    fun pollDraftTarget(chatId: String): ConversationPollDraftTarget? {
+        val owner = pollDraftsFlow.value.account ?: return null
+        if (!isCurrentPollDraftAccount(owner) || conversationFlow.value?.chat?.id != chatId) return null
+        return ConversationPollDraftTarget(owner, chatId, conversationGeneration)
+    }
+
+    fun updatePollDraft(target: ConversationPollDraftTarget, change: (PollDraft) -> PollDraft): PollDraft? {
+        val next = pollDraftsFlow.value.update(
+            target, pollDraftTarget(target.chatId), currentPollSubmission(target.chatId), change
+        ) ?: return null
+        pollDraftsFlow.value = next
+        return next.draftFor(target) ?: PollDraft()
+    }
+
+    fun discardPollDraft(target: ConversationPollDraftTarget): Boolean {
+        val next = pollDraftsFlow.value.discard(
+            target, pollDraftTarget(target.chatId), currentPollSubmission(target.chatId)
+        ) ?: return false
+        pollDraftsFlow.value = next
+        return true
+    }
+
+    private fun currentPollSubmission(chatId: String) =
+        pollSubmissionsFlow.value[chatId] ?: PollSubmission.Editing
+
+    private fun selectPollDraftAccount(accountId: String?) {
+        if (pollDraftsFlow.value.account?.id == accountId) return
+        val owner = accountId?.let { ConversationPollDraftAccount(it, ++pollDraftAccountLifetime) }
+        pollDraftsFlow.value = ConversationPollDraftStore(owner)
+        pollSubmissionsFlow.value = emptyMap()
+    }
+
+    private fun isCurrentPollDraftAccount(account: ConversationPollDraftAccount?): Boolean {
+        val screen = state.value
+        return account != null && pollDraftsFlow.value.account == account && screen.hasSnapshot &&
+            screen.localAccountId == account.id && screen.connection != Connection.AuthorizationRequired
+    }
+
+    private fun clearAcceptedPollDraft(account: ConversationPollDraftAccount?, chatId: String) {
+        if (account == null || !isCurrentPollDraftAccount(account)) return
+        pollDraftsFlow.update { it.accepted(account, chatId) }
+    }
 
     private fun updatePollSubmission(chatId: String, update: (PollSubmission) -> PollSubmission) {
         pollSubmissionsFlow.update { states ->
@@ -2860,7 +2907,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun sendWithOptions(delivery: Delivery) = sendMessage(null, delivery = delivery)
     fun sendPoll(chatId: String, poll: Value.Object) {
         if (pollSubmissionsFlow.value[chatId]?.canSubmit == false) return
-        if (conversationFlow.value?.chat?.id != chatId || state.value.connection != Connection.Ready) {
+        if (pollDraftTarget(chatId) == null) return
+        if (state.value.connection != Connection.Ready) {
             updatePollSubmission(chatId) { it.start(available = false) }
             return
         }
@@ -2901,6 +2949,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
 
         if (unconfirmedDrafts.containsKey(chatId)) return refusePoll()
 
+        val pollDraftAccount = if (poll != null) pollDraftTarget(chatId)?.account else null
+        if (poll != null && pollDraftAccount == null) return refusePoll()
         if (!sendingChats.add(chatId)) return refusePoll()
         if (poll != null) updatePollSubmission(chatId) { it.start(available = true) }
 
@@ -2910,11 +2960,16 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         )
 
         fun completePoll(result: PollSubmission.Result) {
-            if (poll != null) updatePollSubmission(chatId) { it.complete(result) }
+            if (poll == null || !isCurrentPollDraftAccount(pollDraftAccount)) return
+            if (result == PollSubmission.Result.Accepted && currentPollSubmission(chatId) == PollSubmission.Sending)
+                clearAcceptedPollDraft(pollDraftAccount, chatId)
+            updatePollSubmission(chatId) { it.complete(result) }
         }
 
         fun keepUnknownPoll() {
-            if (poll == null || pollSubmissionsFlow.value[chatId] != PollSubmission.Sending) return
+            if (poll == null || !isCurrentPollDraftAccount(pollDraftAccount) ||
+                pollSubmissionsFlow.value[chatId] != PollSubmission.Sending
+            ) return
             standalonePending.add(chatId)
             unconfirmedDrafts[chatId] = ""
             unconfirmedClientIds.remove(chatId)
@@ -2932,7 +2987,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             try {
                 yield()
                 val response = if (poll != null) {
-                    repository.sendText(chat, "", listOf(poll), replyId = replyId)
+                    if (!isCurrentPollDraftAccount(pollDraftAccount)) return@launch
+                    repository.sendText(chat, "", listOf(poll), replyId = replyId,
+                        dispatchAllowed = { isCurrentPollDraftAccount(pollDraftAccount) })
                 } else if (sticker != null) {
                     repository.sendText(chat, "", listOf(MessageFeatures.stickerBody(sticker.id)), replyId = replyId)
                 } else if (attachments.isEmpty()) {
@@ -2952,6 +3009,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     )
                 }
 
+                if (poll != null && !isCurrentPollDraftAccount(pollDraftAccount)) return@launch
                 val result = response.state
 
                 when (result) {
@@ -3360,6 +3418,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                     unconfirmedDrafts.remove(chat.id)
                     unconfirmedClientIds.remove(chat.id)
                     if (!standalonePending.remove(chat.id)) clearOutgoingAttachments(chat.id)
+                    if (currentPollSubmission(chat.id) == PollSubmission.Unconfirmed)
+                        clearAcceptedPollDraft(pollDraftTarget(chat.id)?.account, chat.id)
                     updatePollSubmission(chat.id) { it.historyChecked(confirmed = true) }
                 }
                 conversationFlow.value = recovered.copy(
@@ -3436,6 +3496,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         unconfirmedClientIds.clear()
         standalonePending.clear()
         pollSubmissionsFlow.value = emptyMap()
+        selectPollDraftAccount(null)
         launchSupervisor(retry = false) {
             downloads.joinAll()
             fileTransfers.value = emptyMap()
@@ -3456,6 +3517,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     init {
         viewModelScope.launch {
             state.collect { screen ->
+                if (screen.connection == Connection.AuthorizationRequired) selectPollDraftAccount(null)
+                else if (screen.hasSnapshot) screen.localAccountId?.let(::selectPollDraftAccount)
                 if (!screen.hasSnapshot) deletedArchiveResetting = false
                 val owner = archiveOwner(screen)
                 if (screen.connection == Connection.AuthorizationRequired) {

@@ -419,11 +419,25 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         click("Закрыть опрос")
         waitFor("Удалить черновик?")
         click("Продолжить редактирование")
-        waitUntil("poll draft survives cancelling dismissal") {
+        fun hasExactPollDraft(): Boolean =
             pollField("Вопрос")?.text?.toString() == "Встреча?" &&
                 pollField("Вариант 1")?.text?.toString() == "Пн" &&
                 pollField("Вариант 2")?.text?.toString() == "Вт"
-        }
+        waitUntil("poll draft survives cancelling dismissal", ::hasExactPollDraft)
+        click("Закрыть опрос")
+        click("Сохранить черновик и закрыть")
+        waitAbsent("Отправить опрос")
+        waitFor("Меню переписки")
+        check(wire.requests.count { it.opcode == 64 } == beforePoll) { "Saving a draft sent a message" }
+        click("Назад")
+        waitFor("Поиск по чатам")
+        waitAbsent("Меню переписки")
+        click("Тест переписки Mimp")
+        click("Меню переписки")
+        click("Черновик опроса")
+        waitUntil("saved poll question and ordered choices survive leaving and reopening the chat", ::hasExactPollDraft)
+        check(wire.requests.count { it.opcode == 64 } == beforePoll) { "Reopening a draft sent a message" }
+        report("saved poll draft reopens from chat with exact text and option order, without sending")
         waitUntil("poll publish enabled") { clickableNode("Отправить опрос")?.isEnabled == true }
         val publish = checkNotNull(clickableNode("Отправить опрос"))
         check(publish.performAction(AccessibilityNodeInfo.ACTION_CLICK))

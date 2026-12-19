@@ -13,6 +13,7 @@ internal data class PollDraft private constructor(
 
     val answers get() = options.map { it.text }
     val hasContent get() = question.isNotBlank() || options.any { it.text.isNotBlank() }
+    val hasEdits get() = options.size != MIN_OPTIONS || question.isNotEmpty() || options.any { it.text.isNotEmpty() }
     val canAdd get() = options.size < MAX_OPTIONS
     val canRemove get() = options.size > MIN_OPTIONS
 
