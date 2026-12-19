@@ -1,6 +1,7 @@
 package mica.android
 
 import android.app.Activity
+import android.app.Application
 import android.app.Instrumentation
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -18,6 +19,9 @@ import androidx.lifecycle.ViewModelProvider
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import mica.network.*
 import mica.protocol.*
 
@@ -31,7 +35,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         var leaveOpen = false
         val pins = if (workspace) LocalChatPins.read(context) else null
         val result = Bundle()
-        var activity: Activity? = null
+        val activity = AtomicReference<Activity?>()
         var completed = false
         try {
             if (pins != null) LocalChatPins.save(context, pins.filterNot { it.toIntOrNull() in 1..180 })
@@ -40,9 +44,10 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                 override fun save(token: ByteArray) = Unit
                 override fun clear() = Unit
             } }) { Network(wire, ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
-            activity = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            val opened = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            activity.set(opened)
             if (profiles) {
-                verifyProfiles(activity, measure = !interactive)
+                verifyProfiles(opened, measure = !interactive)
                 if (interactive) { leaveOpen = true; return }
                 completed = true
             } else if (workspace) {
@@ -54,10 +59,10 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                 test.waitForIdleSync()
                 waitFor("MICA_TEST_D original")
                 if (extended) {
-                    verifyTools()
+                    verifyTools(activity)
                     completed = true
                 } else {
-                    verifyExplicitOlderHistory(activity)
+                    verifyExplicitOlderHistory(opened)
                     click("Копировать код")
                     test.runOnMainSync {
                         val contents = context.getSystemService(ClipboardManager::class.java)?.primaryClip
@@ -195,7 +200,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             result.putString("stream", "\nFAIL ${error.message} at ${error.stackTrace.firstOrNull()}\n")
             runCatching { capture("failure") }
         } finally {
-            if (!leaveOpen) activity?.let { test.runOnMainSync { it.finish() } }
+            if (!leaveOpen) activity.get()?.let { test.runOnMainSync { it.finish() } }
             if (pins != null) LocalChatPins.save(context, pins)
             if (!leaveOpen) ChatsViewModel.testRepository = null
         }
@@ -349,7 +354,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         report("search, settings, long history, message actions, swipe reply, scroll to latest and back")
     }
 
-    private fun verifyTools() {
+    private fun verifyTools(activity: AtomicReference<Activity?>) {
         longPress("MICA_TEST_D incoming")
         click("Закрепить")
         click("Закрепить без уведомления")
@@ -359,11 +364,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitAbsent("Закреплено · MICA_TEST_D incoming")
         check(wire.requests.count { it.opcode == 55 } == 2)
         report("pin and unpin")
-        click("Меню переписки")
-        click("Поиск сообщений")
-        waitFor("Поиск в переписке")
-        enter("incoming")
-        waitUntil("query entered") { nodes().any { it.isEditable && it.text?.toString() == "incoming" } }
+        verifyLocalSearchRecreation(activity)
         click("Искать во всей истории")
         waitFor("Найдено на сервере")
         capture("search")
@@ -423,6 +424,80 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitFor("Опрос · Голосов: 1")
         capture("poll")
         report("validate poll, keep draft on cancelled dismissal, submit once on double tap, and vote")
+    }
+
+    private fun verifyLocalSearchRecreation(activity: AtomicReference<Activity?>) {
+        val field = "Поиск в переписке"
+        val query = "incoming"
+        val remoteSearches = wire.requests.count { it.opcode == 73 }
+        fun openSearch() {
+            click("Меню переписки")
+            click("Поиск сообщений")
+            waitFor(field)
+        }
+        fun waitForLocalResult() {
+            waitUntil("local search query $query") {
+                nodes().any {
+                    it.isEditable && it.contentDescription?.toString() == field && it.text?.toString() == query
+                }
+            }
+            waitFor("MICA_TEST_D incoming")
+            // Only a cached search result has this action, not the underlying conversation row.
+            waitFor("Перейти")
+        }
+
+        openSearch()
+        enter(query)
+        waitForLocalResult()
+        recreateActivity(activity)
+        // Do not reopen search after recreation. Its window and query must be restored by the UI.
+        waitFor(field)
+        waitForLocalResult()
+        click("Закрыть окно")
+        waitAbsent(field)
+        openSearch()
+        waitAbsent("Очистить поиск")
+        waitAbsent("Перейти")
+        check(clickableNode("Искать во всей истории")?.isEnabled != true) {
+            "Explicitly closed search retained the previous query"
+        }
+        check(wire.requests.count { it.opcode == 73 } == remoteSearches) {
+            "Restoring or reopening a local search requested remote history"
+        }
+        report("activity recreation preserves active local search, explicit close clears it, no server lookup")
+
+        // Continue the existing explicit server-search scenario from the newly opened empty window.
+        enter(query)
+        waitForLocalResult()
+    }
+
+    private fun recreateActivity(current: AtomicReference<Activity?>) {
+        val previous = checkNotNull(current.get())
+        val application = previous.application
+        val resumed = CountDownLatch(1)
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, state: Bundle?) {
+                if (activity is MainActivity && activity !== previous) current.set(activity)
+            }
+            override fun onActivityResumed(activity: Activity) {
+                if (activity === current.get() && activity !== previous) resumed.countDown()
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        try {
+            test.runOnMainSync {
+                application.registerActivityLifecycleCallbacks(callbacks)
+                previous.recreate()
+            }
+            check(resumed.await(12, TimeUnit.SECONDS)) { "Recreated message activity did not resume" }
+            test.waitForIdleSync()
+        } finally {
+            test.runOnMainSync { application.unregisterActivityLifecycleCallbacks(callbacks) }
+        }
     }
 
     private fun verifyExplicitOlderHistory(activity: Activity) {
