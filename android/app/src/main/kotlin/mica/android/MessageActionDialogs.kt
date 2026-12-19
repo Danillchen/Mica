@@ -107,16 +107,26 @@ internal fun ForwardDestinationScreen(
     onConfirm: (Chat) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    var destination by remember { mutableStateOf<Chat?>(null) }
+    var selection by remember { mutableStateOf(ForwardRecipientSelection()) }
+    val latestChats by rememberUpdatedState(chats)
+    val latestConfirm by rememberUpdatedState(onConfirm)
+    val observed = selection
+    val current = observed.resolve(chats, Chat::id, Chat::canWriteMessages)
+    if (current.selection !== observed) SideEffect {
+        if (selection === observed) selection = current.selection
+    }
     val writable = remember(chats) { chats.filter { it.canWriteMessages() }.sortedByDescending { it.isSelf } }
     WorkspacePane("Переслать в чат", onDismiss) {
-        SearchField(query, "Поиск по чатам") { query = it; destination = null }
+        SearchField(query, "Поиск по чатам") { query = it; selection = ForwardRecipientSelection() }
         val filtered = remember(writable, query) { writable.matching(query) }
         if (filtered.isEmpty()) BasicText("Чаты не найдены", style = Type.secondary)
         LazyColumn(Modifier.weight(1f)) {
             items(filtered, key = { it.id }) { chat ->
-                val chosen = destination?.id == chat.id
-                Control(chat.title, { destination = chat }, Modifier.fillMaxWidth(), selected = chosen) {
+                val chosen = current.recipient?.id == chat.id
+                Control(chat.title, {
+                    selection = ForwardRecipientSelection(chat.id)
+                        .resolve(latestChats, Chat::id, Chat::canWriteMessages).selection
+                }, Modifier.fillMaxWidth(), selected = chosen) {
                     Row(Modifier.fillMaxWidth().padding(Metrics.gap),
                         horizontalArrangement = Arrangement.spacedBy(Metrics.inset),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -132,7 +142,11 @@ internal fun ForwardDestinationScreen(
         DividerLine()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             MessageActionText("Отмена", onDismiss)
-            MessageActionText("Переслать", { destination?.let(onConfirm) }, enabled = destination != null)
+            MessageActionText("Переслать", {
+                val confirmed = selection.resolve(latestChats, Chat::id, Chat::canWriteMessages)
+                selection = confirmed.selection
+                confirmed.recipient?.let(latestConfirm)
+            }, enabled = current.recipient != null)
         }
     }
 }

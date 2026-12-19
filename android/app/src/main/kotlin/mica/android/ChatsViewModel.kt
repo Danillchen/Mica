@@ -935,6 +935,7 @@ internal class ChatRepository(
     }
 
     suspend fun forwardMessages(source: Chat, destination: Chat, messages: List<ConversationMessage>,
+                                dispatchAllowed: () -> Boolean,
                                 onConfirmed: (ConversationMessage) -> Unit): Pair<Int, SendState> {
         val active = network ?: return 0 to SendState.REJECTED
         val from = source.id.toBigIntegerOrNull() ?: return 0 to SendState.REJECTED
@@ -942,7 +943,8 @@ internal class ChatRepository(
         var needsHistory = false
         for (message in messages) {
             val id = message.id.toBigIntegerOrNull() ?: return count to SendState.REJECTED
-            val result = sendText(destination, "", expectedNetwork = active, forwardFrom = from to id)
+            val result = sendText(destination, "", expectedNetwork = active, forwardFrom = from to id,
+                dispatchAllowed = dispatchAllowed)
             if (result.state != SendState.ACCEPTED) return count to result.state
             count++
             if (result.message == null) needsHistory = true else onConfirmed(result.message)
@@ -2884,15 +2886,35 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         val opened = conversationFlow.value ?: return
         val chat = opened.chat
         val selected = opened.messages.filter { current -> messages.any { it.id == current.id } }
-        if (!destination.canWriteMessages() || selected.isEmpty() ||
+        if (selected.isEmpty() || selected.size != messages.distinctBy { it.id }.size ||
             selected.any { !messageActionRights(chat, it).forward }) return
-        val key = "forward:${chat.id}:${destination.id}:${selected.joinToString(",") { it.id }}"
+        val snapshot = state.value
+        val recipient = ForwardRecipientSelection(destination.id)
+        fun resolveRecipient(current: ChatScreen) =
+            recipient.resolve(current.chats, Chat::id, Chat::canWriteMessages).recipient
+        val currentDestination = resolveRecipient(snapshot)
+        if (currentDestination == null) {
+            actionNotice("Этот чат больше недоступен для пересылки.")
+            return
+        }
+        fun sameForwardSession(current: ChatScreen): Boolean =
+            current.sessionEpoch == snapshot.sessionEpoch && current.localAccountId == snapshot.localAccountId &&
+                current.hasSnapshot && current.connection == Connection.Ready
+
+        fun recipientStillWritable(): Boolean {
+            val current = state.value
+            return sameForwardSession(current) && resolveRecipient(current) != null
+        }
+        val key = "forward:${chat.id}:${currentDestination.id}:${selected.joinToString(",") { it.id }}"
         operate(key) {
-            val (count, result) = repository.forwardMessages(chat, destination, selected) { confirmed ->
-                applyConversationEvent(ConversationEvent(destination.id, confirmed))
-                repository.updateConfirmedPreview(destination.id, confirmed)
+            val (count, result) = repository.forwardMessages(chat, currentDestination, selected,
+                dispatchAllowed = ::recipientStillWritable) { confirmed ->
+                if (sameForwardSession(state.value)) {
+                    applyConversationEvent(ConversationEvent(currentDestination.id, confirmed))
+                    repository.updateConfirmedPreview(currentDestination.id, confirmed)
+                }
             }
-            if (destination.isSelf && result == SendState.ACCEPTED && count == selected.size) {
+            if (currentDestination.isSelf && result == SendState.ACCEPTED && count == selected.size) {
                 actionNotice("Сохранено в избранном")
             }
             if (count > 0 && result != SendState.ACCEPTED) {
