@@ -3,13 +3,6 @@ package mica.android
 import android.net.Uri
 import java.util.UUID
 
-internal enum class OutgoingAttachmentType {
-    Photo,
-    Video,
-    Voice,
-    File
-}
-
 internal enum class OutgoingAttachmentStatus {
     Preparing,
     Ready,

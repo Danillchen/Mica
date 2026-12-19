@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         if (
             galleryPermissionPending ||
             exportingFile ||
-            pendingAttachmentChatId != null ||
+            pendingAttachmentPicker != null ||
             attachmentReplacementDialog?.isShowing == true
         ) return
 
@@ -112,7 +112,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private var pendingAttachmentChatId: String? = null
+    private var pendingAttachmentPicker: AttachmentPickerRequest? = null
 
     private var attachmentReplacementDialog:
         android.app.AlertDialog? = null
@@ -150,10 +150,11 @@ class MainActivity : ComponentActivity() {
         type: OutgoingAttachmentType
     ) {
 
-        val chatId = pendingAttachmentChatId
-
-        pendingAttachmentChatId = null
-        if (chatId != null && uris.isNotEmpty()) confirmOutgoingSelection(chatId, type, uris)
+        val request = pendingAttachmentPicker ?: return
+        if (request.type != type) return
+        pendingAttachmentPicker = null
+        val chatId = request.resultChat(model.conversation.value?.chat?.id) ?: return
+        if (uris.isNotEmpty()) confirmOutgoingSelection(chatId, type, uris)
     }
 
     private fun confirmOutgoingSelection(
@@ -210,11 +211,12 @@ class MainActivity : ComponentActivity() {
         if (
             galleryPermissionPending ||
             exportingFile ||
-            pendingAttachmentChatId != null ||
+            pendingAttachmentPicker != null ||
+            type == OutgoingAttachmentType.Voice ||
             model.conversation.value?.chat?.id != chatId
         ) return
 
-        pendingAttachmentChatId = chatId
+        pendingAttachmentPicker = AttachmentPickerRequest(chatId, type)
 
         try {
 
@@ -231,7 +233,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 OutgoingAttachmentType.Video -> outgoingVideoPicker.launch(arrayOf("video/mp4"))
-                OutgoingAttachmentType.Voice -> { pendingAttachmentChatId = null; return }
+                OutgoingAttachmentType.Voice -> error("Voice drafts do not use a system picker")
                 OutgoingAttachmentType.File -> {
 
                     outgoingDocumentPicker.launch(
@@ -246,7 +248,7 @@ class MainActivity : ComponentActivity() {
 
         } catch (_: Exception) {
 
-            pendingAttachmentChatId = null
+            pendingAttachmentPicker = null
 
             NetDiagnostics.write(
                 "ATTACHMENT_PICKER FAILED"
@@ -374,7 +376,7 @@ class MainActivity : ComponentActivity() {
 
         if (
             exportingFile ||
-            pendingAttachmentChatId != null ||
+            pendingAttachmentPicker != null ||
             galleryPermissionPending
         ) return
 
@@ -446,6 +448,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingAttachmentPicker = AttachmentPickerRequest.restore(
+            savedInstanceState?.getStringArrayList("mica.pending_attachment_picker")
+        )
         VoiceDraft.clearAbandoned(applicationContext)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -649,6 +654,13 @@ class MainActivity : ComponentActivity() {
         galleryAccessRevision.value++
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingAttachmentPicker?.let {
+            outState.putStringArrayList("mica.pending_attachment_picker", it.save())
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         model.start()
@@ -664,7 +676,7 @@ class MainActivity : ComponentActivity() {
                     "LIFECYCLE STOP_DEFERRED FILE_EXPORT"
                 )
 
-            } else if (pendingAttachmentChatId != null) {
+            } else if (pendingAttachmentPicker != null) {
 
                 NetDiagnostics.write(
                     "LIFECYCLE STOP_DEFERRED ATTACHMENT_PICKER"

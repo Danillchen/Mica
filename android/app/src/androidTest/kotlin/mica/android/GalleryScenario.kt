@@ -113,6 +113,10 @@ internal class GalleryScenario(private val test: Instrumentation) {
             swipe(compact.centerX(), compact.centerY(), compact.centerY() + 340)
             waitAbsent("Галерея")
             click("Прикрепить вложение")
+            waitFor("Фотография")
+            check(nodes().none {
+                it.contentDescription?.toString() == "Фотография" && it.isSelected
+            }) { "Closing the sheet retained unconfirmed selections" }
             click("Закрыть панель вложений")
             waitAbsent("Галерея")
             click("Прикрепить вложение")
@@ -138,6 +142,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
             }
             waitFor("Прикрепить вложение")
             check(waitFor("Отправить сообщение").isEnabled) { "Composer lost its attached photo" }
+            check(find("Удалить вложение") != null) { "Cancelled system picker removed a staged attachment" }
             report("photo preparation, composer and SAF cancellation")
 
             val input = waitForNode("composer input") { it.isEditable }
