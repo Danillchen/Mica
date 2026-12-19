@@ -3,17 +3,18 @@
 Из корня проекта в Bash на Linux, macOS или в WSL:
 
 ```bash
-./android/test-ui-core.sh              # Все включённые группы
-./android/test-ui-core.sh --list       # Названия групп
-./android/test-ui-core.sh PollDraft    # Только модель черновика опроса
+./android/test-ui-core.sh                            # Все включённые группы
+./android/test-ui-core.sh --list                     # Названия групп
+./android/test-ui-core.sh --check                    # Проверка Java, JAR и исходников без запуска
+./android/test-ui-core.sh PollDraft PendingPollVote    # Только модели опросов
 ```
 
 Для прогона нужен JDK 17 или новее (`java` в PATH или `JAVA_HOME`). Android SDK, Gradle, эмулятор и пользовательский аккаунт не нужны. Скрипт компилирует указанные Kotlin-файлы во временный каталог, запускает JUnit и возвращает ненулевой код при сбое компиляции или тестов. Он не подключается к сети и не меняет проект.
 
-**Зависимости.** Скрипт читает готовые JAR из стандартных кешей Maven (`~/.m2/repository`) и Gradle (`${GRADLE_USER_HOME:-~/.gradle}/caches/modules-2/files-2.1`). Если чего-то нет, он останавливается и называет недостающий артефакт. Можно вместо кешей указать абсолютный путь к подготовленной папке с JAR:
+**Зависимости.** Скрипт читает готовые JAR из стандартных кешей Maven (`~/.m2/repository`) и Gradle (`${GRADLE_USER_HOME:-~/.gradle}/caches/modules-2/files-2.1`). Если чего-то нет, он перечисляет все недостающие артефакты и останавливается. Можно вместо кешей указать абсолютный путь к подготовленной папке с JAR:
 
 ```bash
-MIMP_JVM_LIBS=/absolute/path/to/jars ./android/test-ui-core.sh
+MIMP_JVM_LIBS=/absolute/path/to/jars ./android/test-ui-core.sh --check
 ```
 
 В такой папке нужны следующие файлы (без подкаталогов):

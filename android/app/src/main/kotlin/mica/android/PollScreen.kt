@@ -20,6 +20,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.*
@@ -44,6 +45,7 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
     var failedDraft by remember { mutableStateOf<PollDraft?>(null) }
     val submission = remember { PollSubmission() }
     val scroll = rememberScrollState()
+    val discardScroll = rememberScrollState()
     val issue = draft.issue(canPublish)
 
     fun requestClose() {
@@ -57,12 +59,18 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
         )
     ) {
         val keyboard = LocalSoftwareKeyboardController.current
-        Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            // A fixed header and footer can leave no space for fields in landscape with the IME open.
+            val compact = maxHeight < 360.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
             val shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
             Column(
                 Modifier.widthIn(max = 560.dp).fillMaxWidth().clip(shape).background(Palette.panel)
                     .border(Metrics.hairline, Palette.line, shape)
                     .semantics { paneTitle = if (discard) "Удалить черновик?" else "Новый опрос" }
+                    .then(if (compact) Modifier.verticalScroll(if (discard) discardScroll else scroll) else Modifier)
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
@@ -91,9 +99,9 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                 }
                 DividerLine()
                 if (discard) {
+                    val content = if (compact) Modifier else Modifier.weight(1f, fill = false).verticalScroll(discardScroll)
                     Column(
-                        Modifier.weight(1f, fill = false).fillMaxWidth()
-                            .verticalScroll(rememberScrollState()).padding(16.dp),
+                        content.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BasicText("Вопрос и варианты ответа не сохранятся.", style = Type.secondary)
@@ -102,8 +110,9 @@ internal fun PollEditor(canPublish: Boolean, send: (mica.protocol.Value.Object) 
                     }
                 } else {
                     val duplicates = remember(draft) { draft.duplicateIds }
+                    val content = if (compact) Modifier else Modifier.weight(1f, fill = false).verticalScroll(scroll)
                     Column(
-                        Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
+                        content.fillMaxWidth().padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         PollSectionLabel("Вопрос", "${draft.question.length}/${PollDraft.QUESTION_LIMIT}")

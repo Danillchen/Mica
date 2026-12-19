@@ -63,18 +63,34 @@ internal fun SettingsScreen(ghost: Boolean, setGhost: (Boolean) -> Boolean, rese
             BasicText("Кеш приложения", Modifier.weight(1f), style = Type.label)
             BasicText(cacheSize ?: "…", style = Type.metadata)
         }
-        ActionButton(if (clearing) "Очистка…" else "Очистить кеш", !clearing) {
-            clearing = true
-            scope.launch {
-                val (ok, bytes) = withContext(Dispatchers.IO) {
-                    runCatching { MediaCache.clear(context) }.getOrDefault(false) to size()
+        val cacheAction = when {
+            clearing -> "Очистка…"
+            cacheSize == null -> "Подсчёт кеша…"
+            else -> "Очистить кеш"
+        }
+        ActionButton(cacheAction, cacheSize != null && !clearing) {
+            // Guard against another click before Compose has disabled the action.
+            if (cacheSize != null && !clearing) {
+                clearing = true
+                notice = null
+                scope.launch {
+                    try {
+                        val (ok, bytes) = withContext(Dispatchers.IO) {
+                            runCatching { MediaCache.clear(context) }.getOrDefault(false) to size()
+                        }
+                        cacheSize = bytes ?: "Недоступно"
+                        notice = if (ok) "Кеш очищен." else "Не удалось очистить кеш полностью."
+                    } finally {
+                        clearing = false
+                    }
                 }
-                cacheSize = bytes ?: "Недоступно"
-                notice = if (ok) "Кеш очищен." else "Часть файлов сейчас используется."
-                clearing = false
             }
         }
-        notice?.let { BasicText(it, style = Type.secondary) }
+        BasicText(
+            notice.orEmpty(),
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            style = Type.secondary
+        )
         DividerLine()
         BasicText("Сессия на этом устройстве", style = Type.metadata)
         if (confirm) ResetConfirmation(reset) { confirm = false }

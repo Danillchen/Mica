@@ -2409,17 +2409,10 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 NetDiagnostics.write(
                     "ATTACHMENT_SELECTION COMPLETE " +
                         "accepted=${result.attachments.size} " +
-                        "rejected=${result.rejected}"
+                        "rejected=${result.rejected} alreadyAttached=${result.alreadyAttached}"
                 )
 
-                if (result.rejected > 0) {
-
-                    android.widget.Toast.makeText(
-                        getApplication<android.app.Application>(),
-                        "Некоторые вложения не добавлены",
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
-                }
+                result.feedback()?.let(::actionNotice)
 
             } catch (error: CancellationException) {
 
@@ -2430,6 +2423,9 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 NetDiagnostics.write(
                     "ATTACHMENT_SELECTION FAILED"
                 )
+                if (generation == conversationGeneration && conversationFlow.value?.chat?.id == chatId) {
+                    actionNotice("Не удалось подготовить вложения.")
+                }
 
             } finally {
 

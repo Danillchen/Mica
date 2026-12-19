@@ -6,84 +6,29 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 internal object AttachmentSelection {
-
-    internal class Result(
-        val attachments: List<OutgoingAttachment>,
-        val rejected: Int
-    )
 
     suspend fun prepare(
         context: Context,
         uris: List<Uri>,
         type: OutgoingAttachmentType,
         existing: List<OutgoingAttachment> = emptyList()
-    ): Result = withContext(Dispatchers.IO) {
-
-        val accepted =
-            mutableListOf<OutgoingAttachment>()
-
-        val knownUris = existing
-            .map { it.uri }
-            .toMutableSet()
-
-        var totalSize = 0L
-
-        for (attachment in existing) {
-            totalSize += attachment.size ?: 0L
+    ): AttachmentPreparationBatch<OutgoingAttachment> = withContext(Dispatchers.IO) {
+        prepareAttachmentBatch(
+            selected = uris,
+            existing = existing,
+            maxCount = OutgoingAttachmentLimits.MAX_ATTACHMENTS,
+            maxBytes = OutgoingAttachmentLimits.MAX_TOTAL_BYTES,
+            keyOf = { it.uri },
+            sizeOf = { it.size }
+        ) { uri ->
+            ensureActive()
+            inspect(context, uri, type)
         }
-
-        var rejected = 0
-
-        for (uri in uris.distinct()) {
-
-            if (
-                existing.size + accepted.size >=
-                    OutgoingAttachmentLimits.MAX_ATTACHMENTS
-            ) {
-                rejected++
-                continue
-            }
-
-            if (!knownUris.add(uri)) {
-                rejected++
-                continue
-            }
-
-            val attachment = inspect(
-                context,
-                uri,
-                type
-            )
-
-            if (attachment == null) {
-                rejected++
-                continue
-            }
-
-            val size = attachment.size ?: 0L
-
-            if (
-                size >
-                    OutgoingAttachmentLimits.MAX_TOTAL_BYTES -
-                    totalSize
-            ) {
-                rejected++
-                continue
-            }
-
-            totalSize += size
-
-            accepted.add(attachment)
-        }
-
-        Result(
-            attachments = accepted,
-            rejected = rejected
-        )
     }
 
     private fun inspect(

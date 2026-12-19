@@ -1,6 +1,11 @@
 package mica.android
 
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -12,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -64,9 +70,14 @@ internal fun VoiceRecording(capture: VoiceCapture, save: (VoiceDraft) -> Boolean
 @Composable
 internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit, canSend: Boolean, busy: Boolean) {
     val owner = LocalLifecycleOwner.current
+    val context = LocalContext.current.applicationContext
+    val audio = remember(context) { context.getSystemService(AudioManager::class.java) }
     var state by remember(clip) { mutableStateOf(VoicePreviewPlayback.State()) }
-    val playback = remember(clip) {
-        VoicePreviewPlayback({ DraftMediaPlayer(clip.file.absolutePath) }) { state = it }
+    val playback = remember(clip, audio) {
+        VoicePreviewPlayback(
+            open = { DraftMediaPlayer(clip.file.absolutePath) },
+            requestAudioFocus = { onLost -> audio?.let { requestDraftAudioFocus(it, onLost) } }
+        ) { state = it }
     }
     val phase = state.phase
     val playing = phase == VoicePreviewPlayback.Phase.Playing
@@ -127,8 +138,12 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
             }
         }
         BasicText(
-            if (failed) "Ошибка" else if (canSeek) "${mediaTime(state.position)} / ${mediaTime(clip.duration.toInt())}"
-            else mediaTime(clip.duration.toInt()),
+            when {
+                failed -> "Ошибка"
+                state.audioUnavailable -> "Звук недоступен"
+                canSeek -> "${mediaTime(state.position)} / ${mediaTime(clip.duration.toInt())}"
+                else -> mediaTime(clip.duration.toInt())
+            },
             style = Type.metadata
         )
         IconControl(Symbol.Send,"Отправить голосовое",enabled = canSend && !busy) { playback.close(); send() }
@@ -136,10 +151,26 @@ internal fun VoicePreview(clip: VoiceDraft, remove: () -> Unit, send: () -> Unit
 }
 
 
+private val draftAudioAttributes = AudioAttributes.Builder()
+    .setUsage(AudioAttributes.USAGE_MEDIA)
+    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+    .build()
+
+private fun requestDraftAudioFocus(audio: AudioManager, onLost: () -> Unit): (() -> Unit)? {
+    val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+        .setAudioAttributes(draftAudioAttributes)
+        .setWillPauseWhenDucked(true)
+        .setOnAudioFocusChangeListener({ change -> if (change < 0) onLost() }, Handler(Looper.getMainLooper()))
+        .build()
+    if (audio.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return null
+    return { audio.abandonAudioFocusRequest(request) }
+}
+
 private class DraftMediaPlayer(private val path: String) : VoicePreviewPlayback.Player {
     private val player = MediaPlayer()
 
     override fun prepare(ready: () -> Unit, complete: () -> Unit, error: () -> Unit, seekComplete: () -> Unit) {
+        player.setAudioAttributes(draftAudioAttributes)
         player.setDataSource(path)
         player.setOnPreparedListener { ready() }
         player.setOnCompletionListener { complete() }

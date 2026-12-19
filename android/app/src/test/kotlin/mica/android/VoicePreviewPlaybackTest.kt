@@ -33,11 +33,29 @@ class VoicePreviewPlaybackTest {
         override fun release() { releaseCalls++ }
     }
 
+    private class FakeAudioFocus {
+        var requests = 0
+        var releases = 0
+        var canPlay = true
+        var loseWhileRequesting = false
+        val losses = mutableListOf<() -> Unit>()
+
+        fun request(onLost: () -> Unit): (() -> Unit)? {
+            requests++
+            if (!canPlay) return null
+            losses.add(onLost)
+            if (loseWhileRequesting) onLost()
+            return { releases++ }
+        }
+    }
+
     private class Fixture {
         var state = State()
         val players = mutableListOf<FakePlayer>()
+        val audio = FakeAudioFocus()
         val playback = VoicePreviewPlayback(
             { FakePlayer().also { players.add(it) } },
+            audio::request,
             { state = it }
         )
 
@@ -121,6 +139,7 @@ class VoicePreviewPlaybackTest {
         previous.ready()
         assertEquals(State(Phase.Failed), f.state)
         assertEquals(1, previous.releaseCalls)
+        assertEquals(1, f.audio.releases)
         val next = f.prepare()
         next.ready()
         assertEquals(State(Phase.Playing), f.state)
@@ -134,6 +153,7 @@ class VoicePreviewPlaybackTest {
         f.playback.close()
         assertEquals(State(), f.state)
         assertEquals(1, player.releaseCalls)
+        assertEquals(1, f.audio.releases)
     }
 
     @Test fun mediaErrorClearsPositionAndAllowsRetry() {
@@ -197,5 +217,58 @@ class VoicePreviewPlaybackTest {
         assertEquals(listOf(500), player.seekTargets)
         assertEquals(emptyList<Int>(), next.seekTargets)
         assertEquals(State(Phase.Playing), f.state)
+    }
+
+    @Test fun focusDenialDoesNotPlayAndAllowsRetryOnThePreparedPlayer() {
+        val f = Fixture()
+        f.audio.canPlay = false
+        val player = f.prepare()
+        assertEquals(0, f.audio.requests)
+        player.ready()
+        assertEquals(State(Phase.Paused, audioUnavailable = true), f.state)
+        assertEquals(0, player.playCalls)
+        assertEquals(0, f.audio.releases)
+
+        f.audio.canPlay = true
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing), f.state)
+        assertEquals(1, player.playCalls)
+        assertEquals(listOf(player), f.players)
+    }
+
+    @Test fun focusLossPausesAtCurrentPositionAndLateLossCannotPauseNewLease() {
+        val f = Fixture()
+        val player = f.prepare()
+        player.ready()
+        player.positionMs = 540
+        val previousLoss = f.audio.losses.single()
+        previousLoss()
+        assertEquals(State(Phase.Paused, 540), f.state)
+        assertEquals(1, player.pauseCalls)
+        assertEquals(1, f.audio.releases)
+        assertEquals(1, player.playCalls)
+
+        f.playback.toggle()
+        assertEquals(State(Phase.Playing, 540), f.state)
+        previousLoss()
+        assertEquals(State(Phase.Playing, 540), f.state)
+        assertEquals(1, player.pauseCalls)
+        assertEquals(1, f.audio.releases)
+
+        f.playback.setBlocked(true)
+        assertEquals(State(), f.state)
+        assertEquals(2, f.audio.releases)
+    }
+
+    @Test fun focusLostDuringAcquisitionReleasesGrantWithoutStartingAudio() {
+        val f = Fixture()
+        f.audio.loseWhileRequesting = true
+        val player = f.prepare()
+        player.ready()
+        assertEquals(State(Phase.Paused, audioUnavailable = true), f.state)
+        assertEquals(0, player.playCalls)
+        assertEquals(1, f.audio.releases)
+        f.playback.close()
+        assertEquals(1, f.audio.releases)
     }
 }

@@ -7,12 +7,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
@@ -127,7 +125,11 @@ internal fun StickerPicker(
         finally { packLoading = false }
     }
     androidx.activity.compose.BackHandler {
-        if (preview != null) preview = null else dismiss()
+        when (stickerPickerBack(preview != null, emoji, query.isNotEmpty())) {
+            StickerPickerBack.ClosePreview -> preview = null
+            StickerPickerBack.ClearQuery -> query = ""
+            StickerPickerBack.Dismiss -> dismiss()
+        }
     }
     val limit = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp * .53f
     DividerLine()
@@ -201,21 +203,15 @@ internal fun StickerPicker(
                     }, enabled = !changing && chat.canWriteMessages())
                     if (favoriteError) BasicText("Не удалось изменить избранное", style = uiStyle(color = Palette.muted))
                 }
-                BasicTextField(query, { query = it.take(64) }, singleLine = true,
-                    textStyle = uiStyle(color = Palette.ink, fontSize = 15.sp), cursorBrush = SolidColor(Palette.ink),
-                    modifier = Modifier.fillMaxWidth().background(Palette.control, Metrics.shape).padding(10.dp),
-                    decorationBox = { field -> Box {
-                        if (query.isEmpty()) BasicText("Поиск по тегам в наборе", style = uiStyle(color = Palette.muted))
-                        field()
-                    } })
+                SearchField(query, "Поиск по тегам стикеров") { query = limitStickerQuery(it) }
                 if (failed) MessageActionText("Ошибка загрузки · Повторить", { retry++ })
                 if (loading || packLoading) MicaLoadingIndicator(diameter = 24.dp)
-                val visible = remember(stickers, query) {
-                    val term = query.trim()
-                    if (term.isEmpty()) stickers else stickers.filter { s -> s.tags.any { it.contains(term, true) } }
+                val tagQuery = remember(query) { StickerTagQuery(query) }
+                val visible = remember(stickers, tagQuery) {
+                    if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
                 }
                 if (!failed && !loading && !packLoading && visible.isEmpty()) {
-                    BasicText(if (query.isNotBlank()) "Стикеры не найдены" else "Пока нет стикеров",
+                    BasicText(if (tagQuery.isActive) "Стикеры не найдены" else "Пока нет стикеров",
                         style = uiStyle(color = Palette.muted))
                 }
                 LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp)) {

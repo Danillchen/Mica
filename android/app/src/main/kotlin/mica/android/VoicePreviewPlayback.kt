@@ -3,6 +3,7 @@ package mica.android
 /** Main-thread controller for the local audio draft preview. */
 internal class VoicePreviewPlayback(
     private val open: () -> Player,
+    private val requestAudioFocus: (onLost: () -> Unit) -> (() -> Unit)?,
     private val onState: (State) -> Unit
 ) {
     interface Player {
@@ -15,13 +16,19 @@ internal class VoicePreviewPlayback(
     }
 
     enum class Phase { Idle, Preparing, Playing, Paused, Failed }
-    data class State(val phase: Phase = Phase.Idle, val position: Int = 0)
+    data class State(
+        val phase: Phase = Phase.Idle,
+        val position: Int = 0,
+        val audioUnavailable: Boolean = false
+    )
 
     private var player: Player? = null
     private var state = State()
     private var blocked = false
     private var activeSeek: Int? = null
     private var queuedSeek: Int? = null
+    private class FocusLease(var abandon: (() -> Unit)? = null)
+    private var focusLease: FocusLease? = null
 
     fun setBlocked(value: Boolean) {
         if (blocked == value) return
@@ -34,11 +41,8 @@ internal class VoicePreviewPlayback(
         when (state.phase) {
             Phase.Idle, Phase.Failed -> start()
             Phase.Preparing -> Unit
-            Phase.Playing -> withPlayer {
-                it.pause()
-                publish(Phase.Paused, if (activeSeek == null) it.position() else state.position)
-            }
-            Phase.Paused -> withPlayer { it.play(); publish(Phase.Playing, state.position) }
+            Phase.Playing -> withPlayer(::pause)
+            Phase.Paused -> withPlayer(::playWithFocus)
         }
     }
 
@@ -70,7 +74,7 @@ internal class VoicePreviewPlayback(
             current.prepare(
                 ready = {
                     if (player === current && !blocked && state.phase == Phase.Preparing) {
-                        withPlayer { it.play(); publish(Phase.Playing) }
+                        withPlayer(::playWithFocus)
                     }
                 },
                 complete = { if (player === current) close() },
@@ -81,7 +85,8 @@ internal class VoicePreviewPlayback(
                         activeSeek = null
                         queuedSeek = null
                         withPlayer {
-                            if (next == null) publish(state.phase, it.position()) else requestSeek(it, next)
+                            if (next == null) publish(state.phase, it.position(), state.audioUnavailable)
+                            else requestSeek(it, next)
                         }
                     }
                 }
@@ -89,6 +94,41 @@ internal class VoicePreviewPlayback(
         } catch (_: Exception) {
             reset(Phase.Failed)
         }
+    }
+
+    private fun playWithFocus(current: Player) {
+        val lease = FocusLease()
+        focusLease = lease
+        val abandon = requestAudioFocus {
+            // An Android focus event already queued for a prior play must not pause a new play.
+            if (focusLease === lease && player === current) {
+                if (state.phase == Phase.Playing) withPlayer(::pause) else clearFocus()
+            }
+        }
+        if (abandon == null || focusLease !== lease) {
+            if (focusLease === lease) clearFocus()
+            runCatching { abandon?.invoke() }
+            if (player === current) publish(Phase.Paused, state.position, audioUnavailable = true)
+            return
+        }
+
+        lease.abandon = abandon
+        current.play()
+        if (player === current) {
+            if (focusLease === lease) publish(Phase.Playing, state.position) else pause(current)
+        }
+    }
+
+    private fun pause(current: Player) {
+        current.pause()
+        clearFocus()
+        publish(Phase.Paused, if (activeSeek == null) current.position() else state.position)
+    }
+
+    private fun clearFocus() {
+        val lease = focusLease
+        focusLease = null
+        runCatching { lease?.abandon?.invoke() }
     }
 
     private fun requestSeek(player: Player, ms: Int) {
@@ -110,12 +150,13 @@ internal class VoicePreviewPlayback(
         player = null
         activeSeek = null
         queuedSeek = null
+        clearFocus()
         if (previous != null) runCatching { previous.release() }
         publish(phase)
     }
 
-    private fun publish(phase: Phase, position: Int = 0) {
-        val next = State(phase, position)
+    private fun publish(phase: Phase, position: Int = 0, audioUnavailable: Boolean = false) {
+        val next = State(phase, position, audioUnavailable)
         if (next != state) {
             state = next
             onState(next)
