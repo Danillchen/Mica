@@ -2097,6 +2097,20 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         conversationFlow.value = current.copy(marks = marks)
     }
 
+    fun insertComposerEmojiForDraft(
+        draftKey: Pair<String, String?>,
+        originalText: String,
+        insertion: ComposerEmojiInsertion.Applied
+    ): Boolean {
+        val current = conversationFlow.value ?: return false
+        if (draftKey != (current.chat.id to current.editing?.id) || originalText != current.draft ||
+            current.status != ConversationStatus.Ready || current.sending || current.chat.id in sendingChats ||
+            insertion.text.length > 4096 || !insertion.hint.matches(originalText, insertion.text)
+        ) return false
+        updateDraft(insertion.text, insertion.hint)
+        return true
+    }
+
     fun updateDraft(text: String, hint: ComposerEditHint?) {
         val current = conversationFlow.value ?: return
 

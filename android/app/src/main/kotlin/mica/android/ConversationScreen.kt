@@ -58,6 +58,8 @@ import androidx.compose.ui.unit.sp
 import java.time.LocalDate
 import java.time.ZoneId
 
+private class DirectStickerPicker(val packId: Long, val fieldAtMenuOpen: TextFieldValue?)
+
 @Composable
 internal fun ConversationScreen(
     state: ConversationState,
@@ -67,6 +69,7 @@ internal fun ConversationScreen(
     onRetry: () -> Unit,
     onLoadOlder: () -> Unit,
     onDraftChange: (String, ComposerEditHint?) -> Unit,
+    onInsertEmoji: (Pair<String, String?>, String, ComposerEmojiInsertion.Applied) -> Boolean,
     onMessageViewed: (String, String) -> Unit,
     onFileDownload: (String, ChatAttachment.File) -> Unit,
     ghostMode: Boolean,
@@ -128,7 +131,9 @@ internal fun ConversationScreen(
     var pollDraft by pollDraftState
     var pinTarget by remember(state.chat.id) { mutableStateOf<ConversationMessage?>(null) }
     var unpin by remember(state.chat.id) { mutableStateOf(false) }
-    var packId by remember(state.chat.id) { mutableStateOf<Long?>(null) }
+    val draftKey = state.chat.id to state.editing?.id
+    var menuField by remember(draftKey) { mutableStateOf<TextFieldValue?>(null) }
+    var directStickerPicker by remember(draftKey) { mutableStateOf<DirectStickerPicker?>(null) }
     val canReact = screenActive && connection == Connection.Ready && state.chat.canWriteMessages()
     val galleryOpening = attachmentGallery.stateFor(state.chat.id).takeIf { screenActive }
     val sheetOpen = galleryOpening != null
@@ -162,7 +167,6 @@ internal fun ConversationScreen(
     val player = rememberChatPlayer(state.chat, catalog, screenActive)
     LaunchedEffect(player, canonicalPresentation) { player.reconcile(canonicalPresentation) }
     VideoOverlay(player)
-    val draftKey = state.chat.id to state.editing?.id
     // The edit field must not replace the ordinary draft's live cursor or selection.
     val draftInput = rememberSaveable(state.chat.id, stateSaver = TextFieldValue.Saver) {
         val draft = if (state.editing == null) state.draft else ""
@@ -184,6 +188,30 @@ internal fun ConversationScreen(
     }
     val input = editInput ?: draftInput
     val timelineReady = state.status == ConversationStatus.Ready
+    val textComposerKind = state.chat.kind in setOf(mica.network.ChatKind.DIALOG, mica.network.ChatKind.GROUP)
+    val voiceItem = outgoingAttachments.singleOrNull()?.takeIf { it.recording != null }
+    val insertEmojiForCurrentDraft by rememberUpdatedState<
+        (Pair<String, String?>, TextFieldValue?, String) -> ComposerEmojiInsertion
+    >(
+        { openedFor, savedField, emoji ->
+            if (openedFor != draftKey || !screenActive || !timelineReady || !textComposerKind ||
+                archivedMode || state.sending || (voiceItem != null && state.editing == null)) {
+                ComposerEmojiInsertion.DraftUnavailable
+            } else {
+                val liveField = input.value
+                val field = savedField ?: liveField
+                val insertion = if (field.text != liveField.text) ComposerEmojiInsertion.DraftUnavailable
+                else insertComposerEmoji(state.draft, field.text, field.selection.start, field.selection.end, emoji)
+                if (insertion is ComposerEmojiInsertion.Applied) {
+                    // The view model rechecks the exact draft before updating the text and its marks.
+                    if (onInsertEmoji(openedFor, state.draft, insertion)) {
+                        input.value = TextFieldValue(insertion.text, TextRange(insertion.cursor))
+                        insertion
+                    } else ComposerEmojiInsertion.DraftUnavailable
+                } else insertion
+            }
+        }
+    )
     val confirmsMissingMessages = timelineReady && !state.refreshing
     val requestedSelection = selectedIds
     val requestedForward = forwardIds
@@ -219,7 +247,7 @@ internal fun ConversationScreen(
     }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val hasActions = textSelection != null || menuMessage != null || details != null || packId != null ||
+    val hasActions = textSelection != null || menuMessage != null || details != null || directStickerPicker != null ||
         deleting.isNotEmpty() || pinTarget != null || unpin
     fun clearActions() {
         textSelection = null
@@ -227,7 +255,8 @@ internal fun ConversationScreen(
         details = null
         pinTarget = null
         unpin = false
-        packId = null
+        menuField = null
+        directStickerPicker = null
         deletingIds = emptySet()
         tools = false
     }
@@ -718,10 +747,15 @@ internal fun ConversationScreen(
                                             onSelect = { toggleSelected(message.id) },
                                             onMenu = if (screenActive && !message.removed) {{
                                                 val show = menuId != message.id
+                                                // Opening the menu can finish the IME session and dispose the field.
+                                                val beforeMenu = if (show && message.extras.sticker?.setId != null) input.value else null
                                                 focusManager.clearFocus()
                                                 keyboard?.hide()
                                                 clearActions()
-                                                if (show) menuId = message.id
+                                                if (show) {
+                                                    menuField = beforeMenu
+                                                    menuId = message.id
+                                                }
                                             }} else null,
                                             onSwipeReply = if (screenActive && selected.isEmpty() &&
                                                 !message.removed && state.chat.canWriteMessages()) {{
@@ -795,14 +829,22 @@ internal fun ConversationScreen(
                     }
                 }
             }
-            packId?.let { id ->
-                StickerPicker(catalog, state.chat, emptyList(), id, canPublish,
-                    insert = { packId = null; onDraftChange(state.draft + it, null) },
-                    send = { packId = null; onSendSticker(it) }, dismiss = { packId = null })
+            directStickerPicker?.let { opened ->
+                key(opened) {
+                    StickerPicker(catalog, state.chat, emptyList(), opened.packId, canPublish,
+                        insert = { emoji ->
+                            val field = opened.fieldAtMenuOpen
+                            if (directStickerPicker !== opened || field == null) ComposerEmojiInsertion.DraftUnavailable
+                            else insertEmojiForCurrentDraft(draftKey, field, emoji).also {
+                                if (it is ComposerEmojiInsertion.Applied) directStickerPicker = null
+                            }
+                        }, send = { directStickerPicker = null; onSendSticker(it) }, dismiss = { directStickerPicker = null })
+                }
             }
 
             menuMessage?.let { message ->
                 val rights = messageActionRights(state.chat, message)
+                val fieldAtMenuOpen = menuField
                 val favorite = remember(destinationChats, state.chat.isSelf) {
                     if (state.chat.isSelf) null else destinationChats.singleOrNull { it.isSelf && it.canWriteMessages() }
                 }
@@ -814,8 +856,10 @@ internal fun ConversationScreen(
                     onPin = if (canReact) {{
                         if (state.chat.pinnedMessage?.id == message.id) unpin = true else pinTarget = message
                     }} else null,
-                    onPack = message.extras.sticker?.setId?.let { id -> { packId = id } },
-                    onDismiss = { menuId = null }, onReply = { onReply(message) },
+                    onPack = message.extras.sticker?.setId?.let { id ->
+                        { directStickerPicker = DirectStickerPicker(id, fieldAtMenuOpen) }
+                    },
+                    onDismiss = { menuId = null; menuField = null }, onReply = { onReply(message) },
                     onCopy = { copyMessages(listOf(message)) }, onForward = { forwardIds = setOf(message.id) },
                     onEdit = { onEdit(message) }, onDelete = { deletingIds = setOf(message.id) },
                     onSelect = { toggleSelected(message.id) },
@@ -854,13 +898,7 @@ internal fun ConversationScreen(
                 }
             }
 
-            if (!hasActions && selected.isEmpty() && !archivedMode &&
-                state.status == ConversationStatus.Ready &&
-                state.chat.kind in setOf(
-                    mica.network.ChatKind.DIALOG,
-                    mica.network.ChatKind.GROUP
-                )
-            ) {
+            if (!hasActions && selected.isEmpty() && !archivedMode && timelineReady && textComposerKind) {
                 state.sendError?.let { error ->
                     BasicText(
                         error,
@@ -914,7 +952,6 @@ internal fun ConversationScreen(
                     )
                 }
 
-                val voiceItem = outgoingAttachments.singleOrNull()?.takeIf { it.recording != null }
                 if (outgoingAttachments.isNotEmpty() && voiceItem == null) {
 
                     OutgoingAttachmentPanel(
@@ -1018,6 +1055,7 @@ internal fun ConversationScreen(
                     onSendSticker = onSendSticker,
                     stickersAllowed = connection == Connection.Ready && !state.loadingOlder && state.chat.canWriteMessages(),
                     onTextChange = onDraftChange,
+                    onInsertEmoji = { emoji -> insertEmojiForCurrentDraft(draftKey, null, emoji) },
                     onSend = onSend,
                     onOpenAttachments = {
                         focusManager.clearFocus()
@@ -1382,6 +1420,7 @@ private fun MessageComposer(
     onSendSticker: (Sticker) -> Unit,
     stickersAllowed: Boolean,
     onTextChange: (String, ComposerEditHint?) -> Unit,
+    onInsertEmoji: (String) -> ComposerEmojiInsertion,
     onSend: () -> Unit,
     onOpenAttachments: () -> Unit,
     attachmentEnabled: Boolean,
@@ -1501,7 +1540,7 @@ private fun MessageComposer(
 
         }
         if (!sending) IconControl(if (picker) Symbol.Close else Symbol.Smile, "Эмодзи и стикеры") {
-            focus.clearFocus()
+            // Give the picker room without finishing the editor's current selection.
             keyboard?.hide()
             picker = !picker
         }
@@ -1528,13 +1567,10 @@ private fun MessageComposer(
     }
     if (picker) StickerPicker(catalog, chat, recent, null, stickersAllowed && attachmentEnabled,
         insert = { emoji ->
-            val start = value.selection.min
-            val next = text.replaceRange(start, value.selection.max, emoji)
-            if (next.length <= 4096) {
-                field = TextFieldValue(next, TextRange(start + emoji.length))
-                onTextChange(next, ComposerEditHint.replacing(text, start, value.selection.max))
+            if (!picker) ComposerEmojiInsertion.DraftUnavailable
+            else onInsertEmoji(emoji).also {
+                if (it is ComposerEmojiInsertion.Applied) picker = false
             }
-            picker = false
         }, send = { picker = false; onSendSticker(it) }, dismiss = { picker = false })
 }
 

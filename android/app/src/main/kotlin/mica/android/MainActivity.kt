@@ -534,6 +534,7 @@ class MainActivity : ComponentActivity() {
                                 onRetry = model::retryHistory,
                                 onLoadOlder = model::loadOlder,
                                 onDraftChange = model::updateDraft,
+                                onInsertEmoji = model::insertComposerEmojiForDraft,
                                 onMessageViewed = model::onMessageViewed,
                                 onFileDownload = { messageId, attachment ->
                                     if (

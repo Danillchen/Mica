@@ -54,7 +54,7 @@ internal fun StickerPicker(
     recent: List<Sticker>,
     initialPack: Long?,
     sendEnabled: Boolean,
-    insert: (String) -> Unit,
+    insert: (String) -> ComposerEmojiInsertion,
     send: (Sticker) -> Unit,
     dismiss: () -> Unit
 ) {
@@ -63,6 +63,7 @@ internal fun StickerPicker(
     var changing by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(initialPack == null) }
+    var emojiFeedback by remember { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<StickerPack?>(null) }
     var packs by remember { mutableStateOf(emptyList<StickerPack>()) }
     var index by remember { mutableStateOf<StickerIndex?>(null) }
@@ -89,6 +90,10 @@ internal fun StickerPicker(
         preview != null -> previewScroll
         emoji -> emojiScroll
         else -> stickerScroll
+    }
+    LaunchedEffect(emojiFeedback, emoji) {
+        // On short screens, reveal feedback without disturbing the emoji grid's own position.
+        if (emoji && emojiFeedback != null) emojiScroll.scrollTo(0)
     }
 
     LaunchedEffect(emoji, page, retry) {
@@ -177,9 +182,19 @@ internal fun StickerPicker(
                 IconControl(Symbol.Close, "Закрыть панель", onClick = dismiss)
             }
             if (emoji) {
+                emojiFeedback?.let { feedback ->
+                    BasicText(feedback, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                        style = uiStyle(color = Palette.danger, fontSize = 13.sp))
+                }
                 LazyVerticalGrid(GridCells.Adaptive(44.dp), Modifier.heightIn(max = 320.dp), state = emojiGrid) {
                     items(emojiGroups) { item ->
-                        Box(Modifier.size(46.dp).clickable { insert(item) }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(46.dp).clickable(role = Role.Button) {
+                            emojiFeedback = when (insert(item)) {
+                                is ComposerEmojiInsertion.Applied -> null
+                                ComposerEmojiInsertion.TooLong -> "В черновике не осталось места для этого эмодзи. Сократите текст или выделите фрагмент для замены."
+                                ComposerEmojiInsertion.DraftUnavailable -> "Эмодзи не вставлен. Проверьте черновик и положение курсора."
+                            }
+                        }, contentAlignment = Alignment.Center) {
                             BasicText(item, style = uiStyle(fontSize = 23.sp))
                         }
                     }

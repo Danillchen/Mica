@@ -96,6 +96,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     waitFor("Стикер #42")
                     waitUntil("sticker kept draft") { nodes().any { it.isEditable && it.text?.toString() == "Черновик" } }
                     report("sticker catalog, send and draft")
+                    verifyComposerEmoji()
                     enter("")
                     longPress("MICA_TEST_D original")
                     for (label in listOf("Ответить", "Копировать", "Переслать", "Изменить", "Удалить", "Выбрать")) waitFor(label)
@@ -638,6 +639,39 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         val y = rect.centerY()
         shell("input swipe $x $y $x $y 760")
     }
+    private fun verifyComposerEmoji() {
+        val full = "a".repeat(4096)
+        enter(full)
+        waitUntil("full composer draft") { nodes().any { it.isEditable && it.text?.toString() == full } }
+        click("Эмодзи и стикеры")
+        click("😀")
+        waitFor("В черновике не осталось места для этого эмодзи. Сократите текст или выделите фрагмент для замены.")
+        waitFor("😀") // rejection leaves the picker available
+        check(nodes().any { it.isEditable && it.text?.toString() == full })
+        click("Закрыть панель")
+
+        val input = "A🙂B"
+        enter(input)
+        waitUntil("emoji replacement draft") { nodes().any { it.isEditable && it.text?.toString() == input } }
+        val field = nodes().first { it.isEditable && it.text?.toString() == input }
+        check(field.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 1)
+            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, 3)
+        }))
+        waitUntil("selected original emoji") {
+            nodes().any { it.isEditable && it.text?.toString() == input &&
+                it.textSelectionStart == 1 && it.textSelectionEnd == 3 }
+        }
+        click("Эмодзи и стикеры")
+        click("😀")
+        waitAbsent("Закрыть панель")
+        waitUntil("emoji replaced selection and moved cursor") {
+            nodes().any { it.isEditable && it.text?.toString() == "A😀B" &&
+                it.textSelectionStart == 3 && it.textSelectionEnd == 3 }
+        }
+        report("emoji preserves a full draft on rejection and replaces selected text on success")
+    }
+
     private fun enter(text: String) {
         waitUntil("editable composer") { nodes().any { it.isEditable } }
         val input = nodes().first { it.isEditable }
