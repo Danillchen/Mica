@@ -2,6 +2,7 @@ package mica.android
 
 import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -18,6 +19,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
@@ -41,6 +43,13 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 
+private class AttachmentSheetUiState {
+    var expanded by mutableStateOf(false)
+    var tab by mutableStateOf(OutgoingAttachmentType.Photo)
+    var finishing by mutableStateOf(false)
+    val session = AttachmentSheetSession()
+}
+
 @Composable
 internal fun AttachmentSheet(
     visible: Boolean,
@@ -52,6 +61,22 @@ internal fun AttachmentSheet(
     onSystemPicker: (OutgoingAttachmentType) -> Unit,
     onPhotos: (List<Uri>) -> Unit
 ) {
+    // Start clean before the first frame of an opening. Retain the old view for its exit animation only.
+    val opened = if (visible) remember { AttachmentSheetUiState() } else null
+    var leaving by remember { mutableStateOf<AttachmentSheetUiState?>(null) }
+    if (opened != null) SideEffect { leaving = opened }
+    val panel = opened ?: leaving
+    val enabled = visible && panel?.finishing == false
+
+    fun finish(action: () -> Unit) {
+        val current = panel ?: return
+        current.session.finish(visible) {
+            current.finishing = true
+            action()
+        }
+    }
+
+    BackHandler(enabled = visible) { finish(onDismiss) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compactHeight = maxHeight * 0.63f
         val expandedHeight = maxHeight * 0.94f
@@ -59,7 +84,7 @@ internal fun AttachmentSheet(
             Box(
                 Modifier.fillMaxSize().background(Palette.scrim)
                     .semantics { contentDescription = "Закрыть панель вложений" }
-                    .clickable(role = Role.Button, onClick = onDismiss)
+                    .clickable(enabled = enabled, role = Role.Button) { finish(onDismiss) }
             )
         }
 
@@ -69,28 +94,33 @@ internal fun AttachmentSheet(
             enter = slideInVertically(tween(Motion.screen)) { it },
             exit = slideOutVertically(tween(Motion.screen)) { it }
         ) {
-            var expanded by remember { mutableStateOf(false) }
-            var tab by remember { mutableStateOf(OutgoingAttachmentType.Photo) }
-            var selected by remember { mutableStateOf(emptyList<Uri>()) }
-            LaunchedEffect(visible) {
-                if (visible) {
-                    expanded = false
-                    tab = OutgoingAttachmentType.Photo
-                    selected = emptyList()
-                }
-            }
+            val current = panel ?: return@AnimatedVisibility
             val height by animateDpAsState(
-                if (expanded) expandedHeight else compactHeight, tween(Motion.screen), label = "attachmentSheetHeight"
+                if (current.expanded) expandedHeight else compactHeight, tween(Motion.screen), label = "attachmentSheetHeight"
             )
             val shape = RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp)
             val context = LocalContext.current
-            val currentDismiss by rememberUpdatedState(onDismiss)
+            val currentDismiss by rememberUpdatedState({ finish(onDismiss) })
             val photoType = OutgoingAttachmentType.Photo
             val replacing = requiresAttachmentReplacement(existing.map { it.type }, photoType)
             val available = attachmentSlots(existing.size, replacing)
             val attachedUris = remember(existing) {
                 existing.filter { it.type == photoType }.map { it.uri }.toSet()
             }
+            // Partial access can change its permitted files without changing the displayed access level.
+            var chosen by remember(current, access, accessRevision.takeUnless { access == GalleryAccess.Full }) {
+                mutableStateOf(emptyList<Uri>())
+            }
+            val selected = remember(chosen, attachedUris, available) {
+                keepEligiblePhotos(chosen, attachedUris, available)
+            }
+            SideEffect { if (chosen != selected) chosen = selected }
+            // Keep grid pages, cache and scroll position across Gallery/File tab changes, not across openings.
+            val gallery = key(current, access, accessRevision) {
+                val list = rememberLazyGridState()
+                remember(list) { LocalPhotoGridState(list) }
+            }
+            fun showSystemPicker(type: OutgoingAttachmentType) = finish { onSystemPicker(type) }
 
             Column(
                 Modifier.fillMaxWidth().height(height).clip(shape).background(Palette.panel)
@@ -100,27 +130,29 @@ internal fun AttachmentSheet(
                     .navigationBarsPadding()
             ) {
                 Box(
-                    Modifier.fillMaxWidth().height(31.dp)
-                        .pointerInput(expanded) {
-                            var drag = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { drag = 0f },
-                                onDragEnd = {
-                                    val threshold = 35.dp.toPx()
-                                    if (drag < -threshold) expanded = true
-                                    if (drag > threshold) {
-                                        if (expanded) expanded = false else currentDismiss()
+                    Modifier.fillMaxWidth().height(44.dp)
+                        .pointerInput(current, enabled) {
+                            if (enabled) {
+                                var drag = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { drag = 0f },
+                                    onDragEnd = {
+                                        val threshold = 35.dp.toPx()
+                                        if (drag < -threshold) current.expanded = true
+                                        if (drag > threshold) {
+                                            if (current.expanded) current.expanded = false else currentDismiss()
+                                        }
                                     }
+                                ) { change, amount ->
+                                    change.consume()
+                                    drag += amount
                                 }
-                            ) { change, amount ->
-                                change.consume()
-                                drag += amount
                             }
                         }
                         .semantics {
-                            contentDescription = if (expanded) "Свернуть панель" else "Развернуть панель"
-                            onClick { expanded = !expanded; true }
-                        },
+                            contentDescription = if (current.expanded) "Свернуть панель" else "Развернуть панель"
+                        }
+                        .clickable(role = Role.Button, enabled = enabled) { current.expanded = !current.expanded },
                     contentAlignment = Alignment.Center
                 ) {
                     Box(Modifier.size(34.dp, 4.dp).clip(Metrics.shape).background(Palette.muted.copy(alpha = 0.55f)))
@@ -129,12 +161,14 @@ internal fun AttachmentSheet(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(bottom = 9.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SheetTab("Галерея", tab == photoType) { tab = photoType }
-                    SheetTab("Видео", false) { onSystemPicker(OutgoingAttachmentType.Video) }
-                    SheetTab("Файлы", tab == OutgoingAttachmentType.File) { tab = OutgoingAttachmentType.File }
+                    SheetTab("Галерея", current.tab == photoType, enabled) { current.tab = photoType }
+                    SheetTab("Видео", selected = null, enabled = enabled) { showSystemPicker(OutgoingAttachmentType.Video) }
+                    SheetTab("Файлы", current.tab == OutgoingAttachmentType.File, enabled) {
+                        current.tab = OutgoingAttachmentType.File
+                    }
                 }
 
-                if (tab == photoType) {
+                if (current.tab == photoType) {
                     Column(Modifier.weight(1f)) {
                         if (access == GalleryAccess.Denied) {
                             Column(
@@ -144,8 +178,8 @@ internal fun AttachmentSheet(
                             ) {
                                 SheetNote("Разрешите доступ, чтобы видеть фотографии здесь.")
                                 Spacer(Modifier.height(14.dp))
-                                SheetAction("Разрешить доступ", onClick = onPermission)
-                                SheetAction("Системный выбор фото") { onSystemPicker(photoType) }
+                                SheetAction("Разрешить доступ", enabled = enabled, onClick = onPermission)
+                                SheetAction("Системный выбор фото", enabled = enabled) { showSystemPicker(photoType) }
                             }
                         } else {
                             if (access == GalleryAccess.Partial) {
@@ -155,30 +189,34 @@ internal fun AttachmentSheet(
                                 ) {
                                     BasicText("Ограниченный доступ", Modifier.weight(1f),
                                         style = uiStyle(color = Palette.muted, fontSize = 13.sp))
-                                    SheetAction("Изменить доступ", onClick = onPermission)
+                                    SheetAction("Изменить доступ", enabled = enabled, onClick = onPermission)
                                 }
                             }
-                            key(access, accessRevision) {
-                                LocalPhotoGrid(
-                                    selected = selected,
-                                    attached = attachedUris,
-                                    onToggle = { uri ->
-                                        val next = toggleAttachmentSelection(selected, uri, available)
-                                        if (next === selected) {
+                            LocalPhotoGrid(
+                                gallery = gallery,
+                                selected = selected,
+                                attached = attachedUris,
+                                enabled = enabled,
+                                onToggle = { uri ->
+                                    if (enabled && uri !in attachedUris) {
+                                        val eligible = keepEligiblePhotos(chosen, attachedUris, available)
+                                        val next = toggleAttachmentSelection(eligible, uri, available)
+                                        if (next === eligible) {
                                             Toast.makeText(context, "Максимум 10 вложений", Toast.LENGTH_SHORT).show()
                                         }
-                                        selected = next
-                                    },
-                                    onSystemPicker = { onSystemPicker(photoType) }
-                                )
-                            }
+                                        chosen = next
+                                    }
+                                },
+                                onSystemPicker = { showSystemPicker(photoType) }
+                            )
                         }
                     }
                     if (selected.isNotEmpty() && access != GalleryAccess.Denied) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.End) {
-                            SheetAction("Добавить · ${selected.size}", emphasized = true) {
-                                onPhotos(selected)
+                            SheetAction("Добавить · ${selected.size}", emphasized = true, enabled = enabled) {
+                                val batch = keepEligiblePhotos(chosen, attachedUris, available)
+                                if (batch.isNotEmpty()) finish { onPhotos(batch) }
                             }
                         }
                     }
@@ -190,7 +228,7 @@ internal fun AttachmentSheet(
                         Row(
                             Modifier.fillMaxWidth().clip(Metrics.shape)
                                 .background(Palette.panel)
-                                .clickable(role = Role.Button) { onSystemPicker(OutgoingAttachmentType.File) }
+                                .clickable(enabled = enabled, role = Role.Button) { showSystemPicker(OutgoingAttachmentType.File) }
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -208,22 +246,23 @@ internal fun AttachmentSheet(
 }
 
 @Composable
-private fun SheetTab(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun SheetTab(title: String, selected: Boolean?, enabled: Boolean, onClick: () -> Unit) {
+    val action = if (selected == null) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+    else Modifier.selectable(selected = selected, enabled = enabled, role = Role.Tab, onClick = onClick)
     BasicText(
         title,
-        Modifier.clip(Metrics.shape).background(if (selected) Palette.hover else Palette.control)
-            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 8.dp),
-        style = uiStyle(color = if (selected) Palette.ink else Palette.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Modifier.clip(Metrics.shape).background(if (selected == true) Palette.hover else Palette.control)
+            .then(action).padding(horizontal = 15.dp, vertical = 8.dp),
+        style = uiStyle(color = if (selected == true) Palette.ink else Palette.muted, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     )
 }
 
 @Composable
-private fun SheetAction(title: String, emphasized: Boolean = false, onClick: () -> Unit) {
+private fun SheetAction(title: String, emphasized: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     BasicText(
         title,
         Modifier.clip(Metrics.shape).background(if (emphasized) Palette.hover else Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 9.dp),
         style = uiStyle(color = Palette.ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
     )
 }
@@ -233,53 +272,65 @@ private fun SheetNote(text: String) {
     BasicText(text, style = uiStyle(color = Palette.muted, fontSize = 14.sp, textAlign = TextAlign.Center))
 }
 
+private class LocalPhotoGridState(val layout: LazyGridState) {
+    val thumbnails = GalleryThumbnailLoader()
+    var photos by mutableStateOf(emptyList<GalleryPhoto>())
+    var finished by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    var retry by mutableIntStateOf(0)
+    var retryRequested = false
+}
+
 @Composable
 private fun LocalPhotoGrid(
+    gallery: LocalPhotoGridState,
     selected: List<Uri>,
     attached: Set<Uri>,
+    enabled: Boolean,
     onToggle: (Uri) -> Unit,
     onSystemPicker: () -> Unit
 ) {
     val context = LocalContext.current
-    val thumbnails = remember { GalleryThumbnailLoader() }
-    val grid = rememberLazyGridState()
-    var photos by remember { mutableStateOf(emptyList<GalleryPhoto>()) }
-    var finished by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var retry by remember { mutableIntStateOf(0) }
-
-    LaunchedEffect(retry) {
+    LaunchedEffect(gallery, gallery.retry, enabled) {
+        if (!enabled || gallery.failed) return@LaunchedEffect
         try {
-            while (!finished) {
-                val next = LocalGalleryRepository.page(context, photos.lastOrNull())
-                photos = photos + next
-                finished = next.size < LocalGalleryRepository.PAGE_SIZE
-                if (!finished) {
-                    val boundary = photos.size - 18
-                    snapshotFlow { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
+            while (!gallery.finished) {
+                if (gallery.photos.isNotEmpty() && !gallery.retryRequested) {
+                    val boundary = gallery.photos.size - 18
+                    snapshotFlow { gallery.layout.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
                         .first { it >= boundary }
                 }
+                val next = LocalGalleryRepository.page(context, gallery.photos.lastOrNull())
+                gallery.photos = gallery.photos + next
+                gallery.finished = next.size < LocalGalleryRepository.PAGE_SIZE
+                gallery.retryRequested = false
             }
         } catch (error: CancellationException) {
             throw error
         } catch (_: Exception) {
-            failed = true
+            gallery.failed = true
         }
     }
 
-    if (photos.isEmpty()) {
+    fun retry() {
+        gallery.failed = false
+        gallery.retryRequested = true
+        gallery.retry++
+    }
+
+    if (gallery.photos.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             when {
-                failed -> {
+                gallery.failed -> {
                     SheetNote("Не удалось открыть галерею.")
-                    SheetAction("Повторить") { failed = false; retry++ }
-                    SheetAction("Системный выбор фото", onClick = onSystemPicker)
+                    SheetAction("Повторить", enabled = enabled, onClick = ::retry)
+                    SheetAction("Системный выбор фото", enabled = enabled, onClick = onSystemPicker)
                 }
-                finished -> {
+                gallery.finished -> {
                     SheetNote("Нет доступных фотографий.")
-                    SheetAction("Системный выбор фото", onClick = onSystemPicker)
+                    SheetAction("Системный выбор фото", enabled = enabled, onClick = onSystemPicker)
                 }
                 else -> MicaLoadingIndicator(diameter = 24.dp)
             }
@@ -290,17 +341,18 @@ private fun LocalPhotoGrid(
     Column {
         LazyVerticalGrid(
             columns = GridCells.Fixed(3),
-            state = grid,
+            state = gallery.layout,
             modifier = Modifier.weight(1f),
+            userScrollEnabled = enabled,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            items(photos, key = { it.id }) { photo ->
+            items(gallery.photos, key = { it.id }) { photo ->
                 val order = selected.indexOf(photo.uri) + 1
-                GalleryTile(photo, order, photo.uri in attached, thumbnails, onToggle)
+                GalleryTile(photo, order, photo.uri in attached, gallery.thumbnails, enabled, onToggle)
             }
         }
-        if (failed) SheetAction("Повторить загрузку фотографий") { failed = false; retry++ }
+        if (gallery.failed) SheetAction("Повторить загрузку фотографий", enabled = enabled, onClick = ::retry)
     }
 }
 
@@ -310,6 +362,7 @@ private fun GalleryTile(
     order: Int,
     attached: Boolean,
     thumbnails: GalleryThumbnailLoader,
+    enabled: Boolean,
     onToggle: (Uri) -> Unit
 ) {
     val context = LocalContext.current
@@ -329,7 +382,7 @@ private fun GalleryTile(
                 if (attached) stateDescription = "Уже прикреплена"
                 else if (order > 0) stateDescription = "Выбрана под номером $order"
             }
-            .selectable(selected = attached || order > 0, enabled = !attached, role = Role.Checkbox) {
+            .selectable(selected = attached || order > 0, enabled = enabled && !attached, role = Role.Checkbox) {
                 onToggle(photo.uri)
             }
     ) {
