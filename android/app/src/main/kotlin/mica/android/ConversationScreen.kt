@@ -379,21 +379,49 @@ internal fun ConversationScreen(
         }
     }
     val latestLoadOlder by rememberUpdatedState(onLoadOlder)
-    val canLoad by rememberUpdatedState(ready && !state.refreshing && state.hasMore && !state.loadingOlder && !state.olderError)
+    val canLoad by rememberUpdatedState(
+        screenActive && ready && !state.refreshing && state.hasMore && !state.loadingOlder && !state.olderError
+    )
+    var requestedOlderBoundary by remember(state.chat.id) { mutableStateOf<String?>(null) }
+    var awaitingOlderLoad by remember(state.chat.id) { mutableStateOf(false) }
+    fun requestOlderHistory(boundary: String, explicit: Boolean = false) {
+        val next = nextOlderHistoryBoundary(
+            canLoad, latestTimeline.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit
+        )
+        if (boundary != next) return
+        requestedOlderBoundary = boundary
+        awaitingOlderLoad = true
+        latestLoadOlder()
+    }
+
+    LaunchedEffect(state.chat.id, awaitingOlderLoad, canLoad) {
+        if (awaitingOlderLoad) {
+            // The callback can decline while a previous job is still finishing. Don't strand an idle button.
+            if (canLoad) delay(250L)
+            awaitingOlderLoad = false
+        }
+    }
+
+    val showOlderHistory by remember(listState, state.chat.id) {
+        derivedStateOf {
+            val timelineNow = latestTimeline
+            val boundary = nextOlderHistoryBoundary(
+                canLoad, timelineNow.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad, explicit = true
+            )
+            val oldestMeasured = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == timelineNow.lastIndex }?.key
+            shouldShowOlderHistoryAction(boundary, oldestMeasured, listState.canScrollForward, listState.isScrollInProgress)
+        }
+    }
     LaunchedEffect(state.chat.id) {
-        var requested: String? = null
         snapshotFlow {
             val layout = listState.layoutInfo
             val oldestVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
-            if (canLoad && listState.isScrollInProgress && listState.lastScrolledForward &&
-                oldestVisible >= 0 && layout.totalItemsCount - oldestVisible <= 21)
-                latestTimeline.lastOrNull()?.id else null
-        }.collect { boundary ->
-            if (boundary != null && requested != boundary) {
-                requested = boundary
-                latestLoadOlder()
-            }
-        }
+            if (listState.isScrollInProgress && listState.lastScrolledForward &&
+                oldestVisible >= 0 && layout.totalItemsCount - oldestVisible <= 21) {
+                nextOlderHistoryBoundary(canLoad, latestTimeline.lastOrNull()?.id, requestedOlderBoundary, awaitingOlderLoad)
+            } else null
+        }.collect { boundary -> if (boundary != null) requestOlderHistory(boundary) }
     }
 
     Box(Modifier.fillMaxSize()) {
@@ -596,32 +624,24 @@ internal fun ConversationScreen(
                                 }
                             }
 
-                            if (state.loadingOlder || state.olderError) {
+                            if (state.loadingOlder || state.olderError || showOlderHistory) {
                                 Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopCenter)
-                                        .padding(top = 8.dp)
-                                        .clip(Metrics.shape)
-                                        .background(Palette.control)
-                                        .padding(
-                                            horizontal = 12.dp,
-                                            vertical = 8.dp
-                                        ),
+                                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    if (state.loadingOlder) {
-                                        HistoryLoadingIndicator()
-                                    } else {
-                                        BasicText(
-                                            "Повторить загрузку",
-                                            modifier = Modifier.clickable(
-                                                onClick = onLoadOlder
-                                            ),
-                                            style = uiStyle(
-                                                color = Palette.ink,
-                                                fontSize = 13.sp
-                                            )
+                                    when {
+                                        state.loadingOlder -> Box(
+                                            Modifier.background(Palette.control, Metrics.shape)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                        ) { HistoryLoadingIndicator() }
+                                        state.olderError -> OlderHistoryButton(
+                                            "Повторить загрузку", enabled = screenActive, click = onLoadOlder
                                         )
+                                        else -> OlderHistoryButton("Загрузить более ранние сообщения") {
+                                            if (showOlderHistory) latestTimeline.lastOrNull()?.id?.let {
+                                                requestOlderHistory(it, explicit = true)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1163,6 +1183,14 @@ private fun MessageStamp(message: ConversationMessage, zone: ZoneId, modifier: M
 
 @Composable
 private fun HistoryLoadingIndicator() = MicaLoadingIndicator(diameter = 22.dp)
+
+@Composable
+private fun OlderHistoryButton(label: String, enabled: Boolean = true, click: () -> Unit) {
+    Control(label, click, enabled = enabled, framed = true, shape = Metrics.pill) {
+        BasicText(label, Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            style = uiStyle(color = if (enabled) Palette.ink else Palette.disabled, fontSize = 13.sp))
+    }
+}
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
