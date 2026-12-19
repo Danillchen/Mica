@@ -6,5 +6,6 @@
         path="mica-attachments/" />
 
     <cache-path name="mimp_voice" path="mimp-voice/" />
+    <cache-path name="mimp_updates" path="mimp-updates/" />
 
 </paths>

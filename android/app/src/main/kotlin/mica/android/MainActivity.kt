@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private val model: ChatsViewModel by viewModels()
     private val attachmentGallery: AttachmentGalleryViewModel by viewModels()
     private val attachmentExport: AttachmentExportViewModel by viewModels()
+    private val appUpdates: MimpUpdateViewModel by viewModels()
 
     private var galleryPermissionPending = false
     private val galleryAccessRevision = kotlinx.coroutines.flow.MutableStateFlow(0)
@@ -451,6 +452,7 @@ class MainActivity : ComponentActivity() {
             val uploadProgress by model.uploadProgress.collectAsStateWithLifecycle()
             val ghostMode by model.ghostMode.collectAsStateWithLifecycle()
             val showDeletedMessages by model.showDeletedMessages.collectAsStateWithLifecycle()
+            val updateState by appUpdates.state.collectAsStateWithLifecycle()
             val deletedMessagePreviews by model.deletedMessagePreviews.collectAsStateWithLifecycle()
             val pollSubmissions by model.pollSubmissions.collectAsStateWithLifecycle()
 
@@ -636,7 +638,13 @@ class MainActivity : ComponentActivity() {
                                 screen,
                                 ::resetWithAttachmentExport,
                                 model::openChat, ghostMode, model::setGhostMode,
-                                showDeletedMessages, model::setShowDeletedMessages
+                                showDeletedMessages, model::setShowDeletedMessages,
+                                currentAppVersion = appUpdates.currentVersion,
+                                updateState = updateState,
+                                onCheckUpdate = appUpdates::check,
+                                onDownloadUpdate = appUpdates::download,
+                                onCancelUpdate = appUpdates::cancelDownload,
+                                onInstallUpdate = ::openAppUpdate
                             )
                         }
                     }
@@ -658,9 +666,25 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun openAppUpdate() {
+        lifecycleScope.launch {
+            val launch = appUpdates.prepareInstall() ?: return@launch
+            if (isFinishing || isDestroyed ||
+                !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@launch
+            try {
+                startActivity(launch)
+            } catch (_: android.content.ActivityNotFoundException) {
+                appUpdates.installUnavailable()
+            } catch (_: SecurityException) {
+                appUpdates.installUnavailable()
+            }
+        }
+    }
+
     override fun onResume() {
 
         super.onResume()
+        appUpdates.refreshInstallPermission()
 
         refreshGalleryAccess()
         galleryAccessRevision.value++

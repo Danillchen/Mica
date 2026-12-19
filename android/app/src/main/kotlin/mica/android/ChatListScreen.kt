@@ -39,7 +39,13 @@ import kotlin.math.roundToInt
 internal fun ChatListScreen(
     screen: ChatScreen, reset: () -> Unit, openChat: (Chat) -> Unit,
     ghostMode: Boolean, setGhost: (Boolean) -> Boolean,
-    showDeletedMessages: Boolean, setShowDeletedMessages: (Boolean) -> Boolean
+    showDeletedMessages: Boolean, setShowDeletedMessages: (Boolean) -> Boolean,
+    currentAppVersion: String,
+    updateState: MimpUpdateState,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit
 ) {
     val context = LocalContext.current.applicationContext
     var query by rememberSaveable { mutableStateOf("") }
@@ -167,7 +173,20 @@ internal fun ChatListScreen(
     }
     Column(Modifier.fillMaxSize().background(Palette.canvas).safeDrawingPadding()) {
         if (settings) {
-            SettingsScreen(ghostMode, setGhost, showDeletedMessages, setShowDeletedMessages, reset) { settings = false }
+            SettingsScreen(
+                ghost = ghostMode,
+                setGhost = setGhost,
+                showDeletedMessages = showDeletedMessages,
+                setShowDeletedMessages = setShowDeletedMessages,
+                currentAppVersion = currentAppVersion,
+                updateState = updateState,
+                onCheckUpdate = onCheckUpdate,
+                onDownloadUpdate = onDownloadUpdate,
+                onCancelUpdate = onCancelUpdate,
+                onInstallUpdate = onInstallUpdate,
+                reset = reset,
+                back = { settings = false }
+            )
         } else {
             Row(Modifier.fillMaxWidth().background(Palette.panel).heightIn(min = Metrics.topBar)
                 .padding(start = if (selected == null) Metrics.edge else Metrics.small, end = Metrics.small),

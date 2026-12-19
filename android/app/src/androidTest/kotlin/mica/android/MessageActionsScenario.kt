@@ -324,6 +324,17 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitFor("Настройки")
         waitFor("Отчёты о прочтении")
         capture("settings")
+        repeat(3) {
+            if (node("Проверить обновления") == null) {
+                nodes().firstOrNull { it.isScrollable &&
+                    it.actionList.any { action -> action.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD } }
+                    ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                test.waitForIdleSync()
+                SystemClock.sleep(300)
+            }
+        }
+        check(waitFor("Проверить обновления").isEnabled)
+        report("Settings exposes the manual app-update check without starting it")
         click("Назад")
         click(title)
         waitFor("Меню переписки")

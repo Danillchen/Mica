@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SettingsScreen(
@@ -31,6 +32,12 @@ internal fun SettingsScreen(
     setGhost: (Boolean) -> Boolean,
     showDeletedMessages: Boolean,
     setShowDeletedMessages: (Boolean) -> Boolean,
+    currentAppVersion: String,
+    updateState: MimpUpdateState,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit,
     reset: () -> Unit,
     back: () -> Unit
 ) {
@@ -129,9 +136,85 @@ internal fun SettingsScreen(
             style = Type.secondary
         )
         DividerLine()
+        AppUpdateSettings(
+            currentAppVersion,
+            updateState,
+            onCheckUpdate,
+            onDownloadUpdate,
+            onCancelUpdate,
+            onInstallUpdate
+        )
+        DividerLine()
         BasicText("Сессия на этом устройстве", style = Type.metadata)
         if (confirm) ResetConfirmation(reset) { confirm = false }
         else MenuRow("Сбросить сессию", { confirm = true }, destructive = true)
+    }
+}
+
+@Composable
+private fun AppUpdateSettings(
+    currentAppVersion: String,
+    updateState: MimpUpdateState,
+    onCheckUpdate: () -> Unit,
+    onDownloadUpdate: () -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallUpdate: () -> Unit
+) {
+    BasicText("Обновление Mimp", Modifier.semantics { heading() }, style = Type.metadata)
+    BasicText("Установлена версия $currentAppVersion", style = Type.label)
+    val status = when (updateState) {
+        MimpUpdateState.Idle -> "Можно проверить наличие новой версии на GitHub."
+        MimpUpdateState.Checking -> "Проверяем наличие обновлений…"
+        MimpUpdateState.UpToDate -> "Установлена актуальная версия."
+        is MimpUpdateState.Available -> "Доступно обновление до версии ${updateState.version}."
+        is MimpUpdateState.Downloading -> "Обновление загружается и проверяется."
+        is MimpUpdateState.Ready ->
+            "Версия ${updateState.version} проверена. Установку нужно подтвердить в Android."
+        is MimpUpdateState.PermissionRequired ->
+            "Версия ${updateState.version} проверена. Разрешите Mimp устанавливать обновления в настройках Android, затем вернитесь сюда."
+        is MimpUpdateState.Failure -> when (updateState.reason) {
+            MimpUpdateState.FailureReason.Network -> "Нет связи с GitHub. Проверьте подключение и повторите попытку."
+            MimpUpdateState.FailureReason.InvalidUpdate -> "Не удалось проверить обновление. Установка не запущена."
+            MimpUpdateState.FailureReason.Storage -> "Не удалось сохранить обновление. Проверьте свободное место."
+            MimpUpdateState.FailureReason.InstallerUnavailable -> "Не удалось открыть установщик Android."
+        }
+    }
+    BasicText(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.secondary)
+
+    when (updateState) {
+        MimpUpdateState.Idle, MimpUpdateState.UpToDate ->
+            ActionButton("Проверить обновления", true, onCheckUpdate)
+        MimpUpdateState.Checking -> MicaLoadingIndicator(diameter = 22.dp)
+        is MimpUpdateState.Available -> ActionButton("Скачать обновление", true, onDownloadUpdate)
+        is MimpUpdateState.Downloading -> {
+            UpdateDownloadProgress(updateState.fraction)
+            ActionButton("Отменить загрузку", true, onCancelUpdate)
+        }
+        is MimpUpdateState.Ready -> ActionButton("Установить обновление", true, onInstallUpdate)
+        is MimpUpdateState.PermissionRequired -> ActionButton("Открыть настройки Android", true, onInstallUpdate)
+        is MimpUpdateState.Failure -> ActionButton("Проверить обновления снова", true, onCheckUpdate)
+    }
+}
+
+@Composable
+private fun UpdateDownloadProgress(fraction: Float?) {
+    val progress = fraction?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+    if (progress == null) {
+        MicaLoadingIndicator(diameter = 22.dp)
+    } else {
+        Row(
+            Modifier.fillMaxWidth().semantics {
+                contentDescription = "Загрузка обновления"
+                progressBarRangeInfo = ProgressBarRangeInfo(progress, 0f..1f)
+            },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Metrics.inset)
+        ) {
+            Box(Modifier.weight(1f).height(5.dp).clip(Metrics.pill).background(Palette.line)) {
+                Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Palette.ink))
+            }
+            BasicText("${(progress * 100).roundToInt()}%", Modifier.clearAndSetSemantics {}, style = Type.metadata)
+        }
     }
 }
 
