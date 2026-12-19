@@ -77,6 +77,63 @@ class AttachmentPreparationBatchTest {
         assertNull(batch.feedback())
     }
 
+    @Test fun leavingAndReopeningSameChatReleasesItsSpinnerBeforeOldProviderCompletes() {
+        val slot = AttachmentPreparationSlot()
+        val first = checkNotNull(slot.begin("chat", 1L))
+        assertTrue("chat" in slot)
+        assertNull(slot.begin("chat", 1L))
+
+        assertTrue(slot.retire())
+        assertFalse("chat" in slot)
+        assertFalse(slot.canPublish(first, "chat", 2L))
+        val second = checkNotNull(slot.begin("chat", 2L))
+        assertTrue("chat" in slot)
+        assertFalse(slot.finish(first))
+        assertTrue("chat" in slot)
+        assertTrue(slot.canPublish(second, "chat", 2L))
+        assertTrue(slot.finish(second))
+        assertFalse("chat" in slot)
+    }
+
+    @Test fun latePriorResultCannotReplaceStagedFilesAfterNewerResultFinishesFirst() {
+        val slot = AttachmentPreparationSlot()
+        val first = checkNotNull(slot.begin("chat", 1L))
+        val staged = mutableListOf("already staged")
+        fun complete(attempt: AttachmentPreparationSlot.Attempt, file: String) {
+            if (slot.canPublish(attempt, "chat", 2L)) staged.add(file)
+            slot.finish(attempt)
+        }
+
+        slot.retire()
+        assertEquals(listOf("already staged"), staged)
+        val second = checkNotNull(slot.begin("chat", 2L))
+        complete(second, "current result")
+        complete(first, "obsolete result")
+        assertEquals(listOf("already staged", "current result"), staged)
+        assertFalse("chat" in slot)
+    }
+
+    @Test fun preparationRequiresExactOpeningAndCannotClearOtherChatOrSameGenerationRetry() {
+        val slot = AttachmentPreparationSlot()
+        val previous = checkNotNull(slot.begin("chat", 1L))
+        assertFalse(slot.canPublish(previous, null, 1L))
+        assertFalse(slot.canPublish(previous, "other chat", 1L))
+        assertFalse(slot.canPublish(previous, "chat", 2L))
+        assertTrue(slot.finish(previous))
+
+        val retry = checkNotNull(slot.begin("chat", 1L))
+        assertFalse(slot.canPublish(previous, "chat", 1L))
+        assertFalse(slot.finish(previous))
+        assertTrue(slot.canPublish(retry, "chat", 1L))
+        assertTrue(slot.retire())
+        assertFalse(slot.retire())
+        val other = checkNotNull(slot.begin("other chat", 2L))
+        assertFalse(slot.finish(retry))
+        assertTrue(slot.canPublish(other, "other chat", 2L))
+        assertFalse("chat" in slot)
+        assertTrue("other chat" in slot)
+    }
+
     private fun batch(
         selected: List<String>,
         existing: List<File> = emptyList(),

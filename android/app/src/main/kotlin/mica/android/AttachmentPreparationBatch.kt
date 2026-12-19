@@ -18,6 +18,34 @@ internal data class AttachmentPreparationBatch<T>(
     }
 }
 
+/** Only the currently open conversation can own a local preparation. Retiring it is synchronous. */
+internal class AttachmentPreparationSlot {
+    class Attempt internal constructor(val chatId: String, val generation: Long)
+
+    private var current: Attempt? = null
+
+    operator fun contains(chatId: String): Boolean = current?.chatId == chatId
+
+    fun begin(chatId: String, generation: Long): Attempt? {
+        if (current != null) return null
+        return Attempt(chatId, generation).also { current = it }
+    }
+
+    fun canPublish(attempt: Attempt, chatId: String?, generation: Long): Boolean =
+        current === attempt && attempt.chatId == chatId && attempt.generation == generation
+
+    fun finish(attempt: Attempt): Boolean {
+        if (current !== attempt) return false
+        current = null
+        return true
+    }
+
+    fun retire(): Boolean {
+        val attempt = current ?: return false
+        return finish(attempt)
+    }
+}
+
 /** Counts each selected file once without treating an existing attachment as an unreadable file. */
 internal fun <Key, T> prepareAttachmentBatch(
     selected: List<Key>,

@@ -2619,8 +2619,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         >
         get() = outgoingAttachmentsFlow
 
-    private val preparingAttachments =
-        mutableSetOf<String>()
+    private val preparingAttachments = AttachmentPreparationSlot()
+    private var attachmentPreparationJob: Job? = null
 
     private val preparingAttachmentChatsFlow =
         kotlinx.coroutines.flow.MutableStateFlow<
@@ -2630,6 +2630,15 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     val preparingAttachmentChats:
         kotlinx.coroutines.flow.StateFlow<Set<String>>
         get() = preparingAttachmentChatsFlow
+
+    private fun retireAttachmentPreparation() {
+        if (!preparingAttachments.retire()) return
+        val previous = attachmentPreparationJob
+        attachmentPreparationJob = null
+        preparingAttachmentChatsFlow.value = emptySet()
+        // A provider can ignore interruption. The departed opening no longer owns the result or spinner.
+        previous?.cancel()
+    }
 
     fun prepareOutgoingAttachments(
         chatId: String,
@@ -2647,15 +2656,11 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
             uris.isEmpty()
         ) return
 
-        if (!preparingAttachments.add(chatId)) return
+        val attempt = preparingAttachments.begin(chatId, conversationGeneration) ?: return
+        preparingAttachmentChatsFlow.value = setOf(chatId)
+        fun canPublish() = preparingAttachments.canPublish(attempt, conversationFlow.value?.chat?.id, conversationGeneration)
 
-        preparingAttachmentChatsFlow.update {
-            it + chatId
-        }
-
-        val generation = conversationGeneration
-
-        viewModelScope.launch {
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
 
             try {
 
@@ -2697,16 +2702,13 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                         existing = selectionBase
                     )
 
-                if (
-                    generation != conversationGeneration ||
-                    conversationFlow.value?.chat?.id != chatId
-                ) return@launch
+                if (!canPublish()) return@launch
 
                 if (result.attachments.isNotEmpty()) {
 
                     if (replaceExisting) {
 
-                                                existing.forEach {
+                        existing.forEach {
                             it.recording?.discard()
                             OutgoingPhotoThumbnails.remove(
                                 it.id
@@ -2746,22 +2748,27 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
                 NetDiagnostics.write(
                     "ATTACHMENT_SELECTION FAILED"
                 )
-                if (generation == conversationGeneration && conversationFlow.value?.chat?.id == chatId) {
+                if (canPublish()) {
                     actionNotice("Не удалось подготовить вложения.")
                 }
 
             } finally {
 
-                preparingAttachments.remove(chatId)
-
-                preparingAttachmentChatsFlow.update {
-                    it - chatId
+                if (preparingAttachments.finish(attempt)) {
+                    attachmentPreparationJob = null
+                    preparingAttachmentChatsFlow.value = emptySet()
                 }
             }
+        }
+        attachmentPreparationJob = job
+        if (!job.start() && preparingAttachments.finish(attempt)) {
+            attachmentPreparationJob = null
+            preparingAttachmentChatsFlow.value = emptySet()
         }
     }
 
     override fun onCleared() {
+        retireAttachmentPreparation()
         outgoingAttachmentsFlow.value.values.flatten().forEach { it.recording?.discard() }
         super.onCleared()
     }
@@ -3414,6 +3421,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         pendingLiveMessages.clear()
 
         val generation = ++conversationGeneration
+        retireAttachmentPreparation()
 
         val cached = previews.get(chat.id)
         val preview = if (cached.isEmpty()) emptyList() else {
@@ -3589,6 +3597,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         conversationFlow.value?.let(previews::remember)
         cancelPendingRead()
         conversationGeneration++
+        retireAttachmentPreparation()
         downloadedFileValidation?.cancel()
         downloadedFileValidation = null
         cancelReactionReads()
