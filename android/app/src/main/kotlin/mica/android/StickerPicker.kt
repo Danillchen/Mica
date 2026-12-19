@@ -112,12 +112,21 @@ internal fun StickerPicker(
             val loaded = catalog.packs(data.sets.drop(page * 40).take(40))
             packs = (packs + loaded).distinctBy { it.id }
             if (page == 0 && selected == null && requestRevision == navigation.revision) {
-                val serverRecent = catalog.stickers(data.recent.take(80))
-                val combined = (recent + serverRecent).distinctBy { it.id }
-                val choice = navigation.recentLoaded(requestRevision, packs.map { it.id }, combined.isNotEmpty())
-                if (choice != null) {
-                    selected = packs.find { it.id == choice.packId }
-                    stickers = if (selected == null) combined else emptyList()
+                val available = packs
+                val packIds = available.map { it.id }
+                val directPack = navigation.directPackLoaded(requestRevision, packIds)
+                if (directPack != null) {
+                    // This entry has already resolved. Loading the unrelated recent grid cannot help it.
+                    stickers = emptyList()
+                    selected = available.first { it.id == directPack }
+                } else {
+                    val serverRecent = catalog.stickers(data.recent.take(80))
+                    val combined = (recent + serverRecent).distinctBy { it.id }
+                    val choice = navigation.recentLoaded(requestRevision, packIds, combined.isNotEmpty())
+                    if (choice != null) {
+                        selected = available.find { it.id == choice.packId }
+                        stickers = if (selected == null) combined else emptyList()
+                    }
                 }
             }
         } catch (e: CancellationException) { throw e }
@@ -226,9 +235,14 @@ internal fun StickerPicker(
                 val visible = remember(stickers, tagQuery) {
                     if (tagQuery.isActive) stickers.filter { tagQuery.matches(it.tags) } else stickers
                 }
+                val hasMoreStickers = (selected?.ids?.size ?: 0) > (chunk + 1) * 100
                 if (!failed && !loading && !packLoading && visible.isEmpty()) {
-                    BasicText(if (tagQuery.isActive) "Стикеры не найдены" else "Пока нет стикеров",
-                        style = uiStyle(color = Palette.muted))
+                    val emptyMessage = when {
+                        !tagQuery.isActive -> "Пока нет стикеров"
+                        hasMoreStickers -> "В загруженных стикерах совпадений нет"
+                        else -> "Стикеры не найдены"
+                    }
+                    BasicText(emptyMessage, style = uiStyle(color = Palette.muted))
                 }
                 LazyVerticalGrid(GridCells.Adaptive(76.dp), Modifier.heightIn(max = 260.dp), state = stickerGrid) {
                     items(visible, key = { it.id }) { sticker ->
@@ -236,7 +250,7 @@ internal fun StickerPicker(
                             .clickable { preview = sticker }.padding(4.dp))
                     }
                 }
-                if ((selected?.ids?.size ?: 0) > (chunk + 1) * 100)
+                if (hasMoreStickers)
                     MessageActionText("Ещё стикеры", { chunk++ }, enabled = !packLoading)
             }
         }

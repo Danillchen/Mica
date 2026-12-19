@@ -13,12 +13,20 @@ internal class StickerPickerNavigation(private val initialPack: Long?) {
 
     data class Accepted(val packId: Long?)
 
+    /** A direct entry can resolve as soon as its pack arrives; recent metadata is optional. */
+    fun directPackLoaded(requestRevision: Long, packIds: List<Long>): Long? {
+        if (requestRevision != revision || !initialChoicePending) return null
+        val pack = initialPack?.takeIf { it in packIds } ?: return null
+        initialChoicePending = false
+        return pack
+    }
+
     /** null means stale; Accepted(null) means display the recent stickers. */
     fun recentLoaded(requestRevision: Long, packIds: List<Long>, hasRecent: Boolean): Accepted? {
         if (requestRevision != revision) return null
+        directPackLoaded(requestRevision, packIds)?.let { return Accepted(it) }
         if (!initialChoicePending) return Accepted(null)
         initialChoicePending = false
-        val initial = initialPack?.takeIf { it in packIds }
-        return Accepted(initial ?: packIds.firstOrNull().takeUnless { hasRecent })
+        return Accepted(packIds.firstOrNull().takeUnless { hasRecent })
     }
 }
