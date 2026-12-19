@@ -17,7 +17,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
-import kotlin.math.min
 
 @Composable
 internal fun ZoomablePhoto(
@@ -52,42 +51,17 @@ internal fun ZoomablePhoto(
         bitmap.asImageBitmap()
     }
 
-    fun clampOffset(
-        position: Offset,
-        zoom: Float
-    ): Offset {
+    fun geometry(size: IntSize): PhotoViewportGeometry {
+        val current = latestBitmap
+        return PhotoViewportGeometry(size.width, size.height, current.width, current.height)
+    }
 
-        if (
-            viewport.width <= 0 ||
-            viewport.height <= 0 ||
-            zoom <= 1f
-        ) return Offset.Zero
-
-        val fit = min(
-            viewport.width.toFloat() /
-                bitmap.width.toFloat(),
-            viewport.height.toFloat() /
-                bitmap.height.toFloat()
-        )
-
-        val imageWidth =
-            bitmap.width * fit * zoom
-
-        val imageHeight =
-            bitmap.height * fit * zoom
-
-        val maxX = (
-            (imageWidth - viewport.width) / 2f
-        ).coerceAtLeast(0f)
-
-        val maxY = (
-            (imageHeight - viewport.height) / 2f
-        ).coerceAtLeast(0f)
-
-        return Offset(
-            position.x.coerceIn(-maxX, maxX),
-            position.y.coerceIn(-maxY, maxY)
-        )
+    fun clampOffset(position: Offset, zoom: Float): Offset {
+        if (zoom <= 1f) return Offset.Zero
+        val image = geometry(viewport)
+        val maxX = image.horizontalPanLimit(zoom)
+        val maxY = image.verticalPanLimit(zoom)
+        return Offset(position.x.coerceIn(-maxX, maxX), position.y.coerceIn(-maxY, maxY))
     }
 
     fun updateTransform(
@@ -108,6 +82,20 @@ internal fun ZoomablePhoto(
         }
 
         latestZoomCallback(scale > 1f)
+    }
+
+    fun handleTap(tap: Offset, size: IntSize, doubleTap: Boolean) {
+        val image = geometry(size)
+        when (image.tapAction(tap.x, tap.y, scale, offset.x, offset.y, doubleTap)) {
+            PhotoTapAction.None -> Unit
+            PhotoTapAction.Dismiss -> latestBackgroundCallback()
+            PhotoTapAction.Fit -> updateTransform(1f, Offset.Zero)
+            PhotoTapAction.ZoomIn -> {
+                val target = 2.5f
+                val center = Offset(size.width / 2f, size.height / 2f)
+                updateTransform(target, (center - tap) * (target - 1f))
+            }
+        }
     }
 
     val transformState =
@@ -146,71 +134,8 @@ internal fun ZoomablePhoto(
             .pointerInput(Unit) {
 
                 detectTapGestures(
-
-                    onTap = { tap ->
-
-                        val currentBitmap = latestBitmap
-
-                        val fit = min(
-                            size.width.toFloat() /
-                                currentBitmap.width,
-                            size.height.toFloat() /
-                                currentBitmap.height
-                        )
-
-                        val halfWidth =
-                            currentBitmap.width *
-                                fit * scale / 2f
-
-                        val halfHeight =
-                            currentBitmap.height *
-                                fit * scale / 2f
-
-                        val centerX =
-                            size.width / 2f + offset.x
-
-                        val centerY =
-                            size.height / 2f + offset.y
-
-                        val insideImage =
-                            tap.x >= centerX - halfWidth &&
-                            tap.x <= centerX + halfWidth &&
-                            tap.y >= centerY - halfHeight &&
-                            tap.y <= centerY + halfHeight
-
-                        if (!insideImage) {
-                            latestBackgroundCallback()
-                        }
-                    },
-
-                    onDoubleTap = { tap ->
-
-                        if (scale > 1f) {
-
-                            updateTransform(
-                                1f,
-                                Offset.Zero
-                            )
-
-                        } else {
-
-                            val target = 2.5f
-
-                            val center = Offset(
-                                size.width / 2f,
-                                size.height / 2f
-                            )
-
-                            val position =
-                                (center - tap) *
-                                    (target - 1f)
-
-                            updateTransform(
-                                target,
-                                position
-                            )
-                        }
-                    }
+                    onTap = { handleTap(it, size, doubleTap = false) },
+                    onDoubleTap = { handleTap(it, size, doubleTap = true) }
                 )
             }
             .transformable(

@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
@@ -143,6 +144,8 @@ internal fun Control(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val hovered by source.collectIsHoveredAsState()
+    val focused by source.collectIsFocusedAsState()
+    val showFocus = enabled && focused
     val fill by animateColorAsState(
         when {
             enabled && (pressed || hovered || selected) -> Palette.hover
@@ -152,7 +155,11 @@ internal fun Control(
     )
     Box(modifier.defaultMinSize(Metrics.touch, Metrics.touch).clip(shape)
         .background(fill)
-        .then(if (framed || selected) Modifier.border(Metrics.hairline, if (selected) Palette.muted else Palette.line, shape) else Modifier)
+        .then(when {
+            showFocus -> Modifier.border(2.dp, Palette.ink, shape)
+            framed || selected -> Modifier.border(Metrics.hairline, if (selected) Palette.muted else Palette.line, shape)
+            else -> Modifier
+        })
         .semantics { contentDescription = label }
         .hoverable(source, enabled)
         .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),

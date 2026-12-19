@@ -60,6 +60,7 @@ internal fun StickerPicker(
     dismiss: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val navigation = remember(initialPack) { StickerPickerNavigation(initialPack) }
     var changing by remember { mutableStateOf(false) }
     var favoriteError by remember { mutableStateOf(false) }
     var emoji by remember { mutableStateOf(initialPack == null) }
@@ -77,6 +78,7 @@ internal fun StickerPicker(
 
     LaunchedEffect(emoji, page, retry) {
         if (emoji) return@LaunchedEffect
+        val requestRevision = navigation.revision
         loading = true
         failed = false
         try {
@@ -94,10 +96,14 @@ internal fun StickerPicker(
             index = data
             val loaded = catalog.packs(data.sets.drop(page * 40).take(40))
             packs = (packs + loaded).distinctBy { it.id }
-            if (page == 0 && selected == null) {
+            if (page == 0 && selected == null && requestRevision == navigation.revision) {
                 val serverRecent = catalog.stickers(data.recent.take(80))
-                stickers = (recent + serverRecent).distinctBy { it.id }
-                selected = packs.find { it.id == initialPack } ?: packs.firstOrNull().takeIf { stickers.isEmpty() && retry == 0 }
+                val combined = (recent + serverRecent).distinctBy { it.id }
+                val choice = navigation.recentLoaded(requestRevision, packs.map { it.id }, combined.isNotEmpty())
+                if (choice != null) {
+                    selected = packs.find { it.id == choice.packId }
+                    stickers = if (selected == null) combined else emptyList()
+                }
             }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
@@ -107,12 +113,15 @@ internal fun StickerPicker(
     LaunchedEffect(selected, chunk, retry, emoji) {
         val pack = selected ?: return@LaunchedEffect
         if (emoji) return@LaunchedEffect
+        val requestRevision = navigation.revision
         packLoading = true
         failed = false
         if (chunk == 0) stickers = emptyList()
         try {
             val result = catalog.stickers(pack.ids.drop(chunk * 100).take(100))
-            stickers = (stickers + result).distinctBy { it.id }
+            if (requestRevision == navigation.revision && selected?.id == pack.id) {
+                stickers = (stickers + result).distinctBy { it.id }
+            }
         } catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
         finally { packLoading = false }
@@ -151,15 +160,25 @@ internal fun StickerPicker(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     item {
                         FeatureButton("Недавние", selected == null) {
+                            navigation.explicitChoice()
                             selected = null
                             page = 0
                             chunk = 0
+                            query = ""
                             stickers = recent
                             retry++
                         }
                     }
                     items(packs, key = { it.id }) { pack ->
-                        FeatureButton(pack.name, selected == pack) { selected = pack; chunk = 0; query = "" }
+                        FeatureButton(pack.name, selected?.id == pack.id) {
+                            if (selected?.id != pack.id) {
+                                navigation.explicitChoice()
+                                selected = pack
+                                stickers = emptyList()
+                                chunk = 0
+                                query = ""
+                            }
+                        }
                     }
                     if ((index?.sets?.size ?: 0) > (page + 1) * 40 || index?.marker != null)
                         item { FeatureButton("Ещё наборы") { if (!loading) page++ } }

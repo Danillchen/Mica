@@ -284,8 +284,23 @@ private fun PollInput(
 
 @Composable
 internal fun PollCard(chat: Chat, messageId: String, initial: ChatPoll, catalog: MessageCatalog, interactive: Boolean) {
+    key(chat.id, messageId, initial.id) {
+        PollCardContent(chat, messageId, initial, catalog, interactive)
+    }
+}
+
+@Composable
+private fun PollCardContent(chat: Chat, messageId: String, initial: ChatPoll, catalog: MessageCatalog, interactive: Boolean) {
     var poll by remember(initial) { mutableStateOf(initial) }
-    var selected by remember(poll) { mutableStateOf(poll.options.filter { it.mine }.map { it.id }.toSet()) }
+    val confirmed = poll.options.filter { it.mine }.mapTo(mutableSetOf()) { it.id }
+    val available = poll.options.mapTo(mutableSetOf()) { it.id }
+    val closed = poll.settings and 8 != 0
+    var pending by remember { mutableStateOf<PendingPollVote?>(null) }
+    val observed = pending
+    val valid = observed?.takeIf { it.validFor(confirmed, available, closed) }
+    val selected = valid?.answers ?: confirmed
+    // Drop invalidated choices permanently, even if an option reappears later.
+    if (observed != null && valid == null) SideEffect { if (pending === observed) pending = null }
     var loading by remember { mutableStateOf(false) }
     var failure by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
@@ -300,14 +315,15 @@ internal fun PollCard(chat: Chat, messageId: String, initial: ChatPoll, catalog:
     }
     BasicText(poll.title, style = uiStyle(color = Palette.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp))
     BasicText("Опрос · Голосов: ${poll.total}", style = uiStyle(color = Palette.muted, fontSize = 13.sp))
-    val open = interactive && !loading && !failure && (poll.settings and 8 == 0)
+    val open = interactive && !loading && !failure && !closed
     poll.options.forEach { option ->
         val chosen = option.id in selected
         val share = if (poll.total > 0) (option.votes.toFloat() / poll.total).coerceIn(0f, 1f) else 0f
         Box(Modifier.fillMaxWidth().padding(top = 6.dp).clip(Metrics.shape)
             .background(Palette.control).semantics { this.selected = chosen }
             .clickable(enabled = open) {
-                selected = if (chosen) selected - option.id else setOf(option.id)
+                val next = if (chosen) selected - option.id else setOf(option.id)
+                pending = if (next == confirmed) null else PendingPollVote(confirmed, next)
             }) {
             if (share > 0f) Box(Modifier.matchParentSize()) {
                 Box(Modifier.fillMaxHeight().fillMaxWidth(share).background(Palette.line))
@@ -321,13 +337,14 @@ internal fun PollCard(chat: Chat, messageId: String, initial: ChatPoll, catalog:
     }
     if (loading) MicaLoadingIndicator(diameter = 22.dp)
     if (failure) BasicText("Не удалось подтвердить состояние опроса.", style = uiStyle(color = Palette.muted))
-    val changed = selected != poll.options.filter { it.mine }.map { it.id }.toSet()
+    val changed = selected != confirmed
     if (open && selected.isNotEmpty() && changed) {
         BasicText("Ваш выбор может быть виден другим.", style = uiStyle(color = Palette.muted, fontSize = 12.sp))
         MessageActionText("Проголосовать", {
+            if (loading || failure) return@MessageActionText
             loading = true
             scope.launch {
-                try { poll = catalog.vote(chat, messageId, poll, selected) }
+                try { poll = catalog.vote(chat, messageId, poll, selected); pending = null }
                 catch (e: CancellationException) { throw e }
                 catch (_: Exception) { failure = true }
                 finally { loading = false }
