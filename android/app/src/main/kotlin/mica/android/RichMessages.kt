@@ -1,5 +1,11 @@
 package mica.android
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.URLSpan
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -21,6 +27,30 @@ import mica.network.*
 private val formatNames = linkedMapOf("MONOSPACED" to "Код", "STRONG" to "Жирный",
     "EMPHASIZED" to "Курсив", "UNDERLINE" to "Подчёркнутый", "STRIKETHROUGH" to "Зачёркнутый",
     "QUOTE" to "Цитата", "HEADING" to "Заголовок", "LINK" to "Ссылка")
+
+/** Full-message copy only. The native selection clipboard behavior is separate. */
+internal fun copyFullMessageText(context: Context, messages: List<ConversationMessage>) {
+    val text = fullMessageClipboard(messages.mapNotNull { message ->
+        message.text?.takeUnless { message.removed }?.let { value ->
+            val links = message.extras.marks.mapNotNull { mark ->
+                if (mark.type == "LINK" && MessageFeatures.valid(value, mark)) {
+                    mark.url?.let { FullMessageClipboardLink(mark.from, mark.end, it) }
+                } else null
+            }
+            FullMessageClipboardSource(value, links)
+        }
+    }, MessageFeatures::webLink) ?: return
+    val clip = text.htmlText?.let { html ->
+        // Android styled paste can use these original characters instead of reparsing HTML whitespace.
+        val styled = SpannableString(text.plainText)
+        text.links.forEach { link ->
+            styled.setSpan(URLSpan(link.url), link.from, link.end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        ClipData.newHtmlText("Сообщение", styled, html)
+    }
+        ?: ClipData.newPlainText("Сообщение", text.plainText)
+    context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
+}
 
 internal fun styledMessage(text: String, marks: List<TextMark>): AnnotatedString = buildAnnotatedString {
     append(text)

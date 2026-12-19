@@ -486,12 +486,7 @@ internal fun ConversationScreen(
         }
     }
     fun copyMessages(messages: List<ConversationMessage>) {
-        val text = messages.asSequence().filter { !it.removed && it.id !in archivedForChat }
-            .mapNotNull { it.text?.takeIf(String::isNotBlank) }.joinToString("\n")
-        if (text.isNotEmpty()) {
-            val clipboard = context.getSystemService(android.content.ClipboardManager::class.java)
-            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", text))
-        }
+        copyFullMessageText(context, messages.filter { !it.removed && it.id !in archivedForChat })
     }
 
     fun currentSelection(ids: Set<String>) = resolveConversationSelection(
