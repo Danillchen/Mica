@@ -27,6 +27,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import mica.network.*
 
@@ -67,33 +68,49 @@ internal fun MessageLookup(
     localQuery: String = "", onLocalQueryChange: (String) -> Unit = {},
     hiddenMessageIds: Set<String> = emptySet()
 ) {
-    var hits by remember { mutableStateOf<List<MessageHit>?>(null) }
-    var loading by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
     var attempt by remember { mutableIntStateOf(0) }
     val context = androidx.compose.ui.platform.LocalContext.current
     val normal = !delayed && pinnedId == null
     val query = localQuery.takeIf { normal }.orEmpty()
-    val local = remember(query, state.messages) {
+    var hits by remember(query, attempt) { mutableStateOf<List<MessageHit>?>(null) }
+    var loading by remember(query, attempt) { mutableStateOf(false) }
+    var failed by remember(query, attempt) { mutableStateOf(false) }
+    val local = remember(normal, query, state.messages) {
         if (!normal || query.isBlank()) emptyList() else state.messages.asReversed()
-            .filter { !it.removed && it.text?.contains(query.trim(), ignoreCase = true) == true }
-            .map { MessageHit(it.id, it.text.orEmpty(), it.time, it.extras) }
+            .filter { !it.removed && matchesLocalMessageLookup(it.text, query) }
+            .map { MessageHit(it.id, it.text.orEmpty(), it.time, it.extras, rawBody = it.text) }
+    }
+    val canonicalPlainText = remember(normal, state.messages) {
+        if (!normal) emptyMap() else state.messages.asSequence()
+            .filter { !it.removed && it.extras.poll == null && it.extras.sticker == null }
+            .mapNotNull { row ->
+                MessageLookupCanonical.fromLoadedBody(row.text, row.partial, row.preservesText) { display ->
+                    val extras = if (row.text.isNullOrBlank()) row.extras.copy(marks = emptyList()) else row.extras
+                    MessageHit(row.id, display, row.time, extras, rawBody = row.text)
+                }?.let { row.id to it }
+            }.toMap()
     }
     val availability = remember(state.messages, hiddenMessageIds) {
         MessageLookupAvailability.from(state.messages, hiddenMessageIds, ConversationMessage::id, ConversationMessage::removed)
     }
     val latestAvailability by rememberUpdatedState(availability)
     LaunchedEffect(query, attempt) {
-        hits = null
-        loading = false
-        failed = false
         if (!shouldStartMessageLookup(normal, attempt)) return@LaunchedEffect
         loading = true
-        try { hits = catalog.search(state.chat, query.takeIf { normal }, pinnedId) }
+        try {
+            val found = catalog.search(state.chat, query.takeIf { normal }, pinnedId)
+            ensureActive()
+            hits = found
+        }
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { failed = true }
         finally { loading = false }
     }
+    val list = remember(normal, query, local, hits, availability, canonicalPlainText) {
+        if (normal) availability.mergeNormalSearch(query, local, hits.orEmpty(), canonicalPlainText, MessageHit::id, MessageHit::rawBody)
+        else availability.merge(local, hits.orEmpty(), MessageHit::id)
+    }
+    val latestHits by rememberUpdatedState(remember(list) { list.associateBy(MessageHit::id) })
     WorkspacePane(if (delayed) "Отложенные" else if (normal) "Поиск сообщений" else "Исходное сообщение", close) {
         if (normal) {
             SearchField(query, "Поиск в переписке") { onLocalQueryChange(it); attempt = 0 }
@@ -101,9 +118,6 @@ internal fun MessageLookup(
         }
         if (loading) MicaLoadingIndicator(diameter = 22.dp)
         if (failed) MessageActionText("Не удалось загрузить · Повторить", { attempt++ })
-        val list = remember(local, hits, availability) {
-            availability.merge(local, hits.orEmpty(), MessageHit::id)
-        }
         if (list.isEmpty() && !loading && !failed && (query.isNotBlank() || !normal))
             BasicText(if (delayed) "Нет отложенных сообщений" else "Ничего не найдено", style = uiStyle(color = Palette.muted))
         LazyColumn(Modifier.weight(1f)) {
@@ -117,15 +131,17 @@ internal fun MessageLookup(
                     RichMessage(hit.text, hit.extras.marks, true)
                     Row {
                         if (!delayed && availability.canJump(hit.id)) MessageActionText("Перейти", {
-                            if (latestAvailability.canJump(hit.id)) {
+                            val current = latestHits[hit.id]
+                            if (current != null && latestAvailability.canJump(current.id)) {
                                 close()
-                                jump(hit.id)
+                                jump(current.id)
                             }
                         })
                         MessageActionText("Копировать", {
-                            if (latestAvailability.canDisplay(hit.id)) {
+                            val current = latestHits[hit.id]
+                            if (current != null && latestAvailability.canDisplay(current.id)) {
                                 context.getSystemService(android.content.ClipboardManager::class.java)
-                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", hit.text))
+                                    ?.setPrimaryClip(android.content.ClipData.newPlainText("Сообщение", current.text))
                             }
                         })
                     }

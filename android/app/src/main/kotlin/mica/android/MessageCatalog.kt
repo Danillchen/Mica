@@ -4,7 +4,13 @@ import kotlinx.coroutines.CancellationException
 import mica.network.*
 import mica.protocol.Value
 
-internal data class MessageHit(val id: String, val text: String, val time: Long?, val extras: MessageExtras)
+internal data class MessageHit(
+    val id: String,
+    val text: String,
+    val time: Long?,
+    val extras: MessageExtras,
+    val rawBody: String?
+)
 internal class MessageCatalog(
     private val mutate: suspend (Chat, Int, Value.Object) -> Pair<SendState, Value?> = { _, _, _ -> SendState.REJECTED to null },
     private val fetch: suspend (Int, Value.Object) -> Value.Object
@@ -29,9 +35,10 @@ internal class MessageCatalog(
             if (delayed && fire == null) return@mapNotNull null
             val time = (fire ?: f["time"]).chatNumericId()?.takeIf { n -> n.signum() > 0 && n.bitLength() <= 63 }?.toLong()
             val extras = MessageFeatures.parse(f)
-            val label = (f["text"] as? Value.Text)?.value?.takeIf(String::isNotBlank)
-                ?: extras.poll?.title ?: if (extras.sticker != null) "Стикер" else "Вложение"
-            MessageHit(mid, label, time, extras)
+            val rawBody = (f["text"] as? Value.Text)?.value
+            val label = rawBody?.takeIf(String::isNotBlank) ?: extras.poll?.title
+                ?: if (extras.sticker != null) "Стикер" else messageLookupDisplayBody(rawBody)
+            MessageHit(mid, label, time, extras, rawBody)
         }.distinctBy { it.id }.let { if (delayed) it.sortedBy(MessageHit::time) else it }
     }
 

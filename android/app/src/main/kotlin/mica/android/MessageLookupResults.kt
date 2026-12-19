@@ -1,5 +1,22 @@
 package mica.android
 
+@ConsistentCopyVisibility
+internal data class MessageLookupCanonical<T> private constructor(val body: String?, val display: T) {
+    companion object {
+        /** Null text is authoritative only on a complete ordinary row that does not preserve prior text. */
+        fun <T> fromLoadedBody(body: String?, partial: Boolean, preservesText: Boolean,
+                               display: (String) -> T): MessageLookupCanonical<T>? =
+            if (partial || preservesText) null else MessageLookupCanonical(body, display(messageLookupDisplayBody(body)))
+    }
+}
+
+internal fun messageLookupDisplayBody(body: String?): String = body.orEmpty().ifBlank { "Вложение" }
+
+internal fun matchesLocalMessageLookup(text: String?, query: String): Boolean {
+    val needle = query.trim()
+    return needle.isNotEmpty() && text?.contains(needle, ignoreCase = true) == true
+}
+
 /** Local presentation facts for the current chat; absence is not evidence that a hit was deleted. */
 @ConsistentCopyVisibility
 internal data class MessageLookupAvailability private constructor(
@@ -18,6 +35,19 @@ internal data class MessageLookupAvailability private constructor(
         }
         local.forEach(::include)
         cached.forEach(::include)
+    }
+
+    /** A cached substring match cannot bring back text that the current complete local row no longer matches. */
+    fun <T> mergeNormalSearch(query: String, local: List<T>, cached: List<T>,
+                              canonicalPlainText: Map<String, MessageLookupCanonical<T>>,
+                              idOf: (T) -> String, rawBodyOf: (T) -> String?): List<T> {
+        val refreshed = cached.mapNotNull { cachedHit ->
+            val current = canonicalPlainText[idOf(cachedHit)] ?: return@mapNotNull cachedHit
+            if (matchesLocalMessageLookup(rawBodyOf(cachedHit), query) &&
+                !matchesLocalMessageLookup(current.body, query)) null
+            else current.display // Keep broader server-only matches, without showing a stale caption or a blank label.
+        }
+        return merge(local, refreshed, idOf)
     }
 
     companion object {
