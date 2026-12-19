@@ -16,3 +16,21 @@ internal fun outgoingAttachmentRemovalLabel(index: Int, count: Int, displayName:
     }
     return "$position: $spoken"
 }
+
+internal data class ErrorDraftAttachmentScope(val chatId: String, val accountId: String?, val opening: Long)
+
+internal class ErrorDraftAttachmentControls private constructor(
+    val scope: ErrorDraftAttachmentScope,
+    private val stagedIds: Set<String>,
+    val removalEnabled: Boolean
+) {
+    fun removalId(clickedScope: ErrorDraftAttachmentScope, clickedId: String): String? =
+        clickedId.takeIf { removalEnabled && clickedScope == scope && it in stagedIds }
+
+    companion object {
+        fun forHistoryError(scope: ErrorDraftAttachmentScope, historyFailed: Boolean, screenActive: Boolean,
+                            locked: Boolean, stagedIds: List<String>): ErrorDraftAttachmentControls? =
+            if (!historyFailed || !screenActive || stagedIds.isEmpty()) null
+            else ErrorDraftAttachmentControls(scope, stagedIds.toSet(), removalEnabled = !locked)
+    }
+}

@@ -1002,6 +1002,35 @@ internal fun ConversationScreen(
                 }
             }
 
+            val errorScope = ErrorDraftAttachmentScope(state.chat.id, deliveryAccountId, deliveryConversationInstance)
+            val showErrorAttachments = state.status == ConversationStatus.Error && !hasActions && selected.isEmpty()
+            val removalLocked = state.editing != null || state.sending || preparingAttachments
+            val errorAttachments = remember(errorScope, showErrorAttachments, screenActive, removalLocked, outgoingAttachments) {
+                ErrorDraftAttachmentControls.forHistoryError(errorScope, showErrorAttachments, screenActive, removalLocked,
+                    outgoingAttachments.map(OutgoingAttachment::id))
+            }
+            val latestErrorAttachments by rememberUpdatedState(errorAttachments)
+            val latestRemoveErrorAttachment by rememberUpdatedState(onRemoveAttachment)
+            if (errorAttachments != null) {
+                val remove: (String) -> Unit = { id ->
+                    latestErrorAttachments?.removalId(errorAttachments.scope, id)?.let(latestRemoveErrorAttachment)
+                }
+                DividerLine()
+                BasicText("Вложения в черновике", Modifier.fillMaxWidth().background(Palette.panel)
+                    .padding(horizontal = Metrics.inset, vertical = Metrics.gap), style = Type.secondary)
+                if (voiceItem != null) {
+                    Row(Modifier.fillMaxWidth().background(Palette.panel).padding(horizontal = Metrics.inset),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        BasicText("Голосовая запись", Modifier.weight(1f), style = Type.label)
+                        IconControl(Symbol.Close, "Удалить запись", enabled = errorAttachments.removalEnabled) {
+                            remove(voiceItem.id)
+                        }
+                    }
+                } else {
+                    OutgoingAttachmentPanel(outgoingAttachments, removalEnabled = errorAttachments.removalEnabled, onRemove = remove)
+                }
+            }
+
             if (!hasActions && selected.isEmpty() && !archivedMode && timelineReady && textComposerKind) {
                 state.sendError?.let { error ->
                     BasicText(
