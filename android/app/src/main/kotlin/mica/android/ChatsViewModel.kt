@@ -3300,15 +3300,9 @@ private fun connectionError(error: Throwable, problem: NetworkProblem?): String 
     }
 }
 
-private fun String.forChatSearch() = lowercase().replace('ё', 'е')
-
 internal fun List<Chat>.matching(query: String): List<Chat> {
-    if (query.isBlank()) return this
-    val terms = query.forChatSearch().split(' ', '\t', '\n', '\r', '\u00a0').filter(String::isNotBlank)
-    return filter { chat ->
-        val title = chat.title.forChatSearch()
-        terms.all { it in title }
-    }
+    val search = ChatListQuery(query)
+    return if (search.isEmpty) this else filter { search.matchesTitle(it.title) }
 }
 
 

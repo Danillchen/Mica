@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -33,23 +35,24 @@ internal fun ConversationAttachments(
     // A history refresh creates new Photo objects, even for an unchanged album.
     // Keep an open pager only for the same message and the same ordered set of IDs.
     val album = remember(messageId, photos) { photoAlbumIdentity(messageId, photos) { it.id } }
-    var viewerIndex by remember(album) {
-        mutableStateOf<Int?>(null)
+    val openPhotoSaver = remember(album) {
+        listSaver<Int, String>(
+            save = { album.saveOpenPhoto(it) },
+            restore = { album.restoreOpenPhoto(it) }
+        )
     }
+    var viewerIndex by rememberSaveable(album, stateSaver = openPhotoSaver) { mutableStateOf(-1) }
 
     val selectedIndex = viewerIndex
-
-    if (
-        selectedIndex != null &&
-        selectedIndex in photos.indices
-    ) {
-        PhotoViewer(
-            photos = photos,
-            initialIndex = selectedIndex,
-            onDismiss = {
-                viewerIndex = null
-            }
-        )
+    if (selectedIndex in photos.indices) {
+        // The pager's own saveable state restores the page reached by swiping.
+        key(album) {
+            PhotoViewer(
+                photos = photos,
+                initialIndex = selectedIndex,
+                onDismiss = { viewerIndex = -1 }
+            )
+        }
     }
 
     Column(
