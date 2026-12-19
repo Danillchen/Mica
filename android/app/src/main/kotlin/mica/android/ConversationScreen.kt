@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -250,8 +251,16 @@ internal fun ConversationScreen(
             selectedIds = emptySet()
         }
     }
-    val showScrollDown by remember(listState) {
-        derivedStateOf { listState.firstVisibleItemIndex > 2 }
+    val returnToLatestOffset = with(LocalDensity.current) { 64.dp.roundToPx() }
+    val showScrollDown by remember(listState, returnToLatestOffset) {
+        derivedStateOf {
+            shouldShowTimelineEndControl(
+                canScrollToLatest = listState.canScrollBackward,
+                firstVisibleIndex = listState.firstVisibleItemIndex,
+                firstVisibleOffsetPx = listState.firstVisibleItemScrollOffset,
+                revealOffsetPx = returnToLatestOffset
+            )
+        }
     }
     val latestTimeline by rememberUpdatedState(timeline)
     val profiles by catalog.people.entries.collectAsState()
