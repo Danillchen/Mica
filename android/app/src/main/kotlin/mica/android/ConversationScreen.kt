@@ -133,8 +133,8 @@ internal fun ConversationScreen(
     var textSelection by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
-    var forward by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
-    var deleting by remember(state.chat.id) { mutableStateOf(emptyList<ConversationMessage>()) }
+    var forwardIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
+    var deletingIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     val context = LocalContext.current
     val player = rememberChatPlayer(state.chat, catalog, screenActive)
     LaunchedEffect(player, state.messages) { player.reconcile(state.messages) }
@@ -160,8 +160,31 @@ internal fun ConversationScreen(
         }
     }
     val input = editInput ?: draftInput
-    val selected = remember(state.messages, selectedIds) {
-        if (selectedIds.isEmpty()) emptyList() else state.messages.filter { it.id in selectedIds && !it.removed }
+    val timelineReady = state.status == ConversationStatus.Ready
+    val confirmsMissingMessages = timelineReady && !state.refreshing
+    val requestedSelection = selectedIds
+    val requestedForward = forwardIds
+    val requestedDelete = deletingIds
+    fun resolveSelection(ids: Set<String>) = resolveConversationSelection(
+        ids, state.messages, confirmsMissingMessages, ConversationMessage::id, ConversationMessage::removed
+    )
+    val selection = remember(state.messages, requestedSelection, confirmsMissingMessages) { resolveSelection(requestedSelection) }
+    val forwardSelection = remember(state.messages, requestedForward, confirmsMissingMessages) { resolveSelection(requestedForward) }
+    val deleteSelection = remember(state.messages, requestedDelete, confirmsMissingMessages) { resolveSelection(requestedDelete) }
+    val selected = if (timelineReady && screenActive) selection.visible else emptyList()
+    // A confirmation applies to the original set, never silently to a smaller set after a deletion.
+    val forward = if (timelineReady && screenActive) forwardSelection.completeActionTargets(requestedForward).orEmpty()
+        else emptyList()
+    val deleting = if (timelineReady && screenActive) deleteSelection.completeActionTargets(requestedDelete).orEmpty()
+        else emptyList()
+    if (selection.retainedIds != requestedSelection || forwardSelection.retainedIds != requestedForward ||
+        deleteSelection.retainedIds != requestedDelete) SideEffect {
+        if (selectedIds == requestedSelection && selection.retainedIds != requestedSelection)
+            selectedIds = selection.retainedIds
+        if (forwardIds == requestedForward && forwardSelection.retainedIds != requestedForward)
+            forwardIds = emptySet()
+        if (deletingIds == requestedDelete && deleteSelection.retainedIds != requestedDelete)
+            deletingIds = emptySet()
     }
     val selectedRights = remember(state.chat, selected) { selected.map { messageActionRights(state.chat, it) } }
     val menuMessage = remember(state.messages, menuId) {
@@ -182,14 +205,14 @@ internal fun ConversationScreen(
         pinTarget = null
         unpin = false
         packId = null
-        deleting = emptyList()
+        deletingIds = emptySet()
         tools = false
     }
     fun back() {
         when {
             sheetOpen -> attachmentGallery.close(state.chat.id)
             hasActions || tools -> clearActions()
-            selectedIds.isNotEmpty() -> selectedIds = emptySet()
+            selected.isNotEmpty() -> selectedIds = emptySet()
             state.editing != null || state.reply != null -> onCancelMode()
             else -> onBack()
         }
@@ -202,8 +225,8 @@ internal fun ConversationScreen(
             auxiliaryLookup = null
             clearActions()
             selectedIds = emptySet()
-            forward = emptyList()
-            deleting = emptyList()
+            forwardIds = emptySet()
+            deletingIds = emptySet()
         }
     }
 
@@ -311,15 +334,24 @@ internal fun ConversationScreen(
         }
     }
 
+    fun currentSelection(ids: Set<String>) = resolveConversationSelection(
+        ids, latestTimeline.asReversed(), false, ConversationMessage::id, ConversationMessage::removed
+    )
+
     fun toggleSelected(id: String) {
-        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+        if (!screenActive || !timelineReady) return
+        if (id in selectedIds) selectedIds = selectedIds - id
+        else if (currentSelection(setOf(id)).visible.isNotEmpty()) selectedIds = selectedIds + id
     }
 
     if (forward.isNotEmpty()) {
-        ForwardDestinationScreen(destinationChats, onDismiss = { forward = emptyList() }) { destination ->
-            onForwardMessages(forward, destination)
-            forward = emptyList()
-            selectedIds = emptySet()
+        ForwardDestinationScreen(destinationChats, onDismiss = { forwardIds = emptySet() }) { destination ->
+            val current = currentSelection(requestedForward).completeActionTargets(requestedForward)
+            if (forwardIds == requestedForward && current != null) {
+                onForwardMessages(current, destination)
+                selectedIds = emptySet()
+            }
+            forwardIds = emptySet()
         }
     }
     val returnToLatestOffset = with(LocalDensity.current) { 64.dp.roundToPx() }
@@ -468,12 +500,14 @@ internal fun ConversationScreen(
                     IconControl(Symbol.Close, "Закрыть") { selectedIds = emptySet(); clearActions() }
                     BasicText(selected.size.toString(), Modifier.weight(1f), style = Type.title)
                     if (selectedRights.any { it.copy }) IconControl(Symbol.Copy, "Копировать") {
-                        copyMessages(selected)
+                        copyMessages(currentSelection(selection.visibleIds).visible)
                         selectedIds = emptySet()
                     }
-                    if (selectedRights.all { it.forward }) IconControl(Symbol.Forward, "Переслать") { forward = selected }
+                    if (selectedRights.all { it.forward }) IconControl(Symbol.Forward, "Переслать") {
+                        forwardIds = selection.visibleIds
+                    }
                     if (selectedRights.all { it.delete }) IconControl(Symbol.Delete, "Удалить", color = Palette.danger) {
-                        deleting = selected
+                        deletingIds = selection.visibleIds
                     }
                 } else {
                     IconControl(Symbol.Back, "Назад", onClick = ::back)
@@ -628,7 +662,8 @@ internal fun ConversationScreen(
                                             },
                                             onReact = if (canReact && selected.isEmpty()) { emoji -> onReact(message, emoji) } else null,
                                             onDetails = { clearActions(); details = message },
-                                            selected = message.id in selectedIds || menuMessage?.id == message.id,
+                                            selected = !message.removed &&
+                                                (message.id in selection.visibleIds || menuMessage?.id == message.id),
                                             jumpHighlighted = screenActive && highlightedJump?.marksRow(
                                                 state.chat.id, message.id, message.removed
                                             ) == true,
@@ -729,8 +764,8 @@ internal fun ConversationScreen(
                     }} else null,
                     onPack = message.extras.sticker?.setId?.let { id -> { packId = id } },
                     onDismiss = { menuId = null }, onReply = { onReply(message) },
-                    onCopy = { copyMessages(listOf(message)) }, onForward = { forward = listOf(message) },
-                    onEdit = { onEdit(message) }, onDelete = { deleting = listOf(message) },
+                    onCopy = { copyMessages(listOf(message)) }, onForward = { forwardIds = setOf(message.id) },
+                    onEdit = { onEdit(message) }, onDelete = { deletingIds = setOf(message.id) },
                     onSelect = { toggleSelected(message.id) },
                     onSave = favorite?.takeIf { rights.forward && connection == Connection.Ready }?.let { saved ->
                         { onForwardMessages(listOf(message), saved) }
@@ -756,11 +791,14 @@ internal fun ConversationScreen(
             if (deleting.isNotEmpty()) {
                 DeleteMessagesPanel(
                     deleting.size, deleting.all { messageActionRights(state.chat, it).deleteForEveryone },
-                    onDismiss = { deleting = emptyList() }
+                    onDismiss = { deletingIds = emptySet() }
                 ) { forEveryone ->
-                    onDeleteMessages(deleting, forEveryone)
-                    deleting = emptyList()
-                    selectedIds = emptySet()
+                    val current = currentSelection(requestedDelete).completeActionTargets(requestedDelete)
+                    if (deletingIds == requestedDelete && current != null) {
+                        onDeleteMessages(current, forEveryone)
+                        selectedIds = emptySet()
+                    }
+                    deletingIds = emptySet()
                 }
             }
 
