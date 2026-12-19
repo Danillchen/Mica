@@ -29,6 +29,7 @@ class OfflineInstrumentation : Instrumentation() {
             "showcase" -> return MessageActionsScenario(this).run(workspace = true, profiles = true, interactive = true)
             "workspace" -> return MessageActionsScenario(this).run(workspace = true)
             "chat-tools" -> return MessageActionsScenario(this).run(extended = true)
+            "photo-viewer" -> return MessageActionsScenario(this).run(viewerOnly = true)
             "message-actions" -> return MessageActionsScenario(this).run()
             "reconnect" -> return ReconnectionScenario(this).run()
             "security" -> return SecurityScenario(this).run()

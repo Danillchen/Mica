@@ -11,6 +11,9 @@ import java.io.FileOutputStream
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 internal data class ArchivedDeletedMessage(
     val chatId: String,
@@ -112,7 +115,11 @@ internal class DeletedMessageArchive(
                     file.fd.sync()
                 }
             }
-            if (!staging.renameTo(index)) null else candidates.asReversed().map { it.first }
+            // Never delete the last committed index to make room for a new snapshot.
+            Files.move(staging.toPath(), index.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            candidates.asReversed().map { it.first }
+        } catch (_: UnsupportedOperationException) {
+            null
         } catch (_: IOException) {
             null
         } catch (_: SecurityException) {

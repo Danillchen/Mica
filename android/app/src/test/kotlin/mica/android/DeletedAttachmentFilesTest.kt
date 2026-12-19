@@ -2,7 +2,6 @@ package mica.android
 
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -75,30 +74,37 @@ class DeletedAttachmentFilesTest {
         assertFalse(f.archive.exists())
     }
 
-    @Test fun archiveAndSourceDoNotFollowLinksOrAcceptManifestPaths() {
+    @Test fun archiveAndSourceDoNotFollowLinks() {
         val f = fixture()
         val store = f.store()
         val real = f.document(byteArrayOf(1))
         val link = File(f.cache, "${UUID.randomUUID()}.bin")
-        Files.createSymbolicLink(link.toPath(), real.toPath())
+        createTestSymbolicLink(link.toPath(), real.toPath())
         assertNull(store.copyCompleted(link, 1))
 
         val name = checkNotNull(store.copyCompleted(real, 1))
-        assertNull(store.resolve("../$name", 1))
-        assertNull(store.resolve("/$name", 1))
-        assertFalse(store.remove("../$name"))
         val stored = checkNotNull(store.resolve(name, 1))
         assertTrue(stored.delete())
-        Files.createSymbolicLink(stored.toPath(), real.toPath())
+        createTestSymbolicLink(stored.toPath(), real.toPath())
         assertNull(store.resolve(name, 1))
         assertTrue(store.clear())
         assertArrayEquals(byteArrayOf(1), real.readBytes())
     }
 
+    @Test fun archiveDoesNotAcceptManifestPaths() {
+        val f = fixture()
+        val store = f.store()
+        val name = checkNotNull(store.copyCompleted(f.document(byteArrayOf(1)), 1))
+        assertNull(store.resolve("../$name", 1))
+        assertNull(store.resolve("/$name", 1))
+        assertFalse(store.remove("../$name"))
+        assertNotNull(store.resolve(name, 1))
+    }
+
     @Test fun archiveDirectoryMustNotBeAnAliasForAnotherDirectory() {
         val f = fixture()
         val other = File(f.noBackup, "unrelated").apply { check(mkdir()) }
-        Files.createSymbolicLink(f.archive.toPath(), other.toPath())
+        createTestSymbolicLink(f.archive.toPath(), other.toPath())
         assertNull(f.store().copyCompleted(f.document(byteArrayOf(1)), 1))
         assertNull(f.store().copyCompletedBytes(byteArrayOf(1)))
         assertFalse(f.store().clear())

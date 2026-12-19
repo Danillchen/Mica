@@ -2,6 +2,7 @@ package mica.android
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
@@ -15,14 +16,17 @@ import androidx.compose.ui.unit.dp
 internal fun Modifier.mediaSwipeToDismiss(
     enabled: Boolean = true, gestureKey: Any? = Unit, onDismiss: () -> Unit
 ): Modifier {
-    if (!enabled) return this
     return composed {
         val dismiss by rememberUpdatedState(onDismiss)
-        Modifier.pointerInput(gestureKey) {
+        // A disabled (or replaced) viewer invalidates this gesture without detaching the
+        // ancestor pointer node. Detaching mid-scroll also cancels the child pager's drag.
+        val currentOwner by rememberUpdatedState(remember(enabled, gestureKey) { if (enabled) Any() else null })
+        Modifier.pointerInput(Unit) {
             val slop = viewConfiguration.touchSlop
             val distance = 96.dp.toPx().coerceAtLeast(slop * 2f)
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val owner = currentOwner ?: return@awaitEachGesture
                 if (down.type != PointerType.Touch || down.isConsumed ||
                     currentEvent.changes.any { it.id != down.id && it.pressed }
                 ) return@awaitEachGesture
@@ -33,7 +37,7 @@ internal fun Modifier.mediaSwipeToDismiss(
                     val pointer = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
                     // Compose marks synthetic up from ACTION_CANCEL as consumed. A second touch
                     // invalidates this entire gesture, even if it is lifted again before release.
-                    if (pointer.isConsumed || event.changes.any { it.id != down.id && (it.pressed || it.previousPressed) }) {
+                    if (owner !== currentOwner || pointer.isConsumed || event.changes.any { it.id != down.id && (it.pressed || it.previousPressed) }) {
                         gesture.cancel()
                         return@awaitEachGesture
                     }

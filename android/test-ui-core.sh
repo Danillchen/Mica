@@ -133,6 +133,8 @@ for group in "${groups[@]}"; do
         add_source "$src/main/kotlin/mica/android/PollDraft.kt"
     elif [[ $group == DeliveryDialogDraft ]]; then
         add_source "$src/main/kotlin/mica/android/DeliveryScheduleDeadline.kt"
+    elif [[ $group == DeletedAttachmentFiles || $group == MimpUpdatePartFiles || $group == MimpUpdatePackagePolicy ]]; then
+        add_source "$src/test/kotlin/mica/android/TestSymbolicLinks.kt"
     fi
     classes+=("mica.android.${group}Test")
 done

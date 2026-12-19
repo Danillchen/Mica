@@ -22,6 +22,25 @@ class DeletedMessageArchiveTest {
         assertEquals(rows, reopened.load("owner-a"))
     }
 
+    @Test fun successiveNonemptySnapshotsReplaceTheIndexAcrossReopens() = withIndex { file ->
+        val before = listOf(message("a"), message("b", "before"))
+        val after = listOf(message("b", "after"), message("c"))
+        assertEquals(before, DeletedMessageArchive(file).save("owner", before))
+        val reopened = DeletedMessageArchive(file)
+        assertEquals(before, reopened.load("owner"))
+        assertEquals(after, reopened.save("owner", after))
+        assertEquals(after, DeletedMessageArchive(file).load("owner"))
+    }
+
+    @Test fun failedReplacementDoesNotDisturbTheDestinationOrLeaveAPendingIndex() = withIndex { file ->
+        check(file.mkdir())
+        val sentinel = File(file, "existing").apply { writeText("keep") }
+        val store = DeletedMessageArchive(file)
+        assertNull(store.save("owner", listOf(message("replacement"))))
+        assertEquals("keep", sentinel.readText())
+        assertFalse(File(file.parentFile, "${file.name}.pending").exists())
+    }
+
     @Test fun newestDistinctRowsWinTheRecordLimitWithoutResorting() = withIndex { file ->
         val store = DeletedMessageArchive(file, maxRecords = 2)
         val oldest = message("a", "old")
@@ -115,7 +134,8 @@ class DeletedMessageArchiveTest {
         assertNull(store.save("", listOf(message("new"))))
         assertEquals(previous, store.load("owner"))
         assertEquals(emptyList<ArchivedDeletedMessage>(), store.save("owner", emptyList()))
-        assertTrue(store.load("owner").isEmpty())
+        assertTrue(file.isFile)
+        assertTrue(DeletedMessageArchive(file).load("owner").isEmpty())
     }
 
     private fun message(id: String, text: String = id) = ArchivedDeletedMessage("chat", id, text, 1L)

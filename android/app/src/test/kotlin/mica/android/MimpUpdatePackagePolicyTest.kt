@@ -95,11 +95,11 @@ class MimpUpdatePackagePolicyTest {
         val outside = folder.newFolder()
         val target = File(outside, readyName).apply { writeBytes(byteArrayOf(123)) }
         val link = File(dir, readyName)
-        Files.createSymbolicLink(link.toPath(), target.toPath())
+        createTestSymbolicLink(link.toPath(), target.toPath())
         assertNull(readMimpPrivateApk(cache, link))
         Files.delete(link.toPath())
         Files.delete(dir.toPath())
-        Files.createSymbolicLink(dir.toPath(), outside.toPath())
+        createTestSymbolicLink(dir.toPath(), outside.toPath())
         assertNull(readMimpPrivateApk(cache, link))
     }
 }

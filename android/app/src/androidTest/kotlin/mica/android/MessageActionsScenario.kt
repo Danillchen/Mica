@@ -29,6 +29,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onSubscription
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import mica.network.*
 import mica.protocol.*
 
@@ -37,7 +41,8 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private val context get() = test.targetContext
     private val wire = ActionsWire()
 
-    fun run(extended: Boolean = false, workspace: Boolean = false, profiles: Boolean = false, interactive: Boolean = false) {
+    fun run(extended: Boolean = false, workspace: Boolean = false, profiles: Boolean = false,
+            interactive: Boolean = false, viewerOnly: Boolean = false) {
         wire.workspace = workspace
         var leaveOpen = false
         val pins = if (workspace) LocalChatPins.read(context) else null
@@ -53,7 +58,10 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             } }) { Network(wire, ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
             val opened = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             activity.set(opened)
-            if (profiles) {
+            if (viewerOnly) {
+                verifyPhotoViewerDrag(opened as MainActivity)
+                completed = true
+            } else if (profiles) {
                 verifyProfiles(opened, measure = !interactive)
                 if (interactive) { leaveOpen = true; return }
                 completed = true
@@ -90,7 +98,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                         longPress("MICA_TEST_D incoming")
                         waitUntil("same-message reaction is disabled with the pending reason") {
                             nodes().any { it.text?.toString()?.contains("Реакция отправляется…") == true } &&
-                                node("Реакция ❤️")?.isEnabled == false
+                                clickableNode("Реакция ❤️")?.isEnabled == false
                         }
                         waitUntil("reaction details remain available") { clickableNode("Кто отреагировал")?.isEnabled == true }
                         click("Закрыть")
@@ -218,8 +226,21 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
                     click("Удалить у всех")
                     waitUntil("delete confirmed") { wire.requests.any { it.opcode == 66 } }
                     waitFor("Сообщение удалено")
-                    wire.emitOldOriginal()
-                    SystemClock.sleep(400)
+                    val repository = checkNotNull(ChatsViewModel.testRepository)
+                    val epoch = repository.state.value.sessionEpoch
+                    // Absence alone would also pass if the fixture disconnected instead of delivering the event.
+                    val stale = runBlocking {
+                        withTimeoutOrNull(12_000) {
+                            repository.conversationEvents.onSubscription { wire.emitOldOriginal() }.first {
+                                it.chatId == "1" && it.message.id == "10" && it.message.text == "MICA_TEST_D original"
+                            }
+                        }
+                    }
+                    check(stale != null) { "Stale original event did not reach the conversation repository" }
+                    test.waitForIdleSync()
+                    check(repository.state.value.let { it.connection == Connection.Ready && it.sessionEpoch == epoch }) {
+                        "Stale original event replaced or disconnected the test session"
+                    }
                     waitAbsent("MICA_TEST_D original")
                     report("delete confirmation and rejection of stale original event")
                     verifyRemovedSelectionDoesNotConsumeBack(opened)
@@ -497,24 +518,32 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             click("Поиск сообщений")
             waitFor(field)
         }
-        fun waitForLocalResult() {
-            waitUntil("local search query $query") {
-                nodes().any {
-                    it.isEditable && it.contentDescription?.toString() == field && it.text?.toString() == query
-                }
-            }
+        fun searchInput(): AccessibilityNodeInfo? {
+            // Search lives in its own Dialog window. A Compose label may be on a virtual
+            // child of the editable node, particularly once the clear button is present.
+            if (node("Поиск сообщений") == null || node("Закрыть окно") == null) return null
+            return editableForLabel(field)
+        }
+        fun typeQuery() {
+            waitUntil("editable search dialog field") { searchInput() != null }
+            check(checkNotNull(searchInput()).performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, query)
+            }))
+        }
+        fun waitForLocalResult(phase: String) {
+            waitUntil("local search query $query: $phase") { searchInput()?.text?.toString() == query }
             waitFor("MICA_TEST_D incoming")
             // Only a cached search result has this action, not the underlying conversation row.
             waitFor("Перейти")
         }
 
         openSearch()
-        enter(query)
-        waitForLocalResult()
+        typeQuery()
+        waitForLocalResult("first entry")
         recreateActivity(activity)
         // Do not reopen search after recreation. Its window and query must be restored by the UI.
         waitFor(field)
-        waitForLocalResult()
+        waitForLocalResult("restored after recreation")
         click("Закрыть окно")
         waitAbsent(field)
         openSearch()
@@ -529,8 +558,8 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         report("activity recreation preserves active local search, explicit close clears it, no server lookup")
 
         // Continue the existing explicit server-search scenario from the newly opened empty window.
-        enter(query)
-        waitForLocalResult()
+        typeQuery()
+        waitForLocalResult("new query after explicit close")
     }
 
     private fun recreateActivity(current: AtomicReference<Activity?>) {
@@ -594,6 +623,8 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitFor("1")
         val model = AtomicReference<ChatsViewModel>()
         val selected = AtomicReference<String>()
+        val deleteCountBefore = wire.requests.count { it.opcode == ChatMessageActions.DELETE }
+        check(deleteCountBefore == 1) { "Expected exactly one earlier confirmed delete" }
         test.runOnMainSync {
             val viewModel = ViewModelProvider(activity as MainActivity)[ChatsViewModel::class.java]
             model.set(viewModel)
@@ -609,6 +640,9 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         waitUntil("selected message disappears while selection was active") {
             model.get().conversation.value?.messages?.none { it.id == selected.get() && !it.removed } == true
         }
+        val newDeletes = wire.requests.filter { it.opcode == ChatMessageActions.DELETE }.drop(deleteCountBefore)
+        val expectedBody = ChatMessageActions.deleteBody(1.toBigInteger(), listOf(selected.get().toBigInteger()), forMe = true)
+        check(newDeletes.map(Packet::body) == listOf(expectedBody)) { "Expected exactly one delete-for-me of the selected incoming message" }
         waitFor("Меню переписки")
         shell("input keyevent KEYCODE_BACK")
         waitFor("Поиск по чатам")
@@ -692,7 +726,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         swipe(.5f, .73f, .5f, .27f)
         waitFor("Закрыть фото")
         swipe(.78f, .30f, .22f, .30f)
-        waitFor("2 из 2")
+        waitUntil("photo 2 of 2 after horizontal swipe from photo 1") { node("2 из 2") != null }
         check(dismissals.get() == 0) { "An upward or horizontal gesture dismissed the viewer" }
 
         // The page label can update before fling finishes. Use a fresh, idle opening on page 2.
@@ -703,7 +737,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             initialPage.value = 1
             visible.value = true
         }
-        waitFor("2 из 2")
+        waitUntil("photo 2 of 2 on fresh opening with initialPage=1") { node("2 из 2") != null }
         waitFor("Не удалось загрузить фото")
         swipe(.5f, .26f, .5f, .73f)
         waitFor(closed)
@@ -727,19 +761,25 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private fun node(label: String) = nodes().firstOrNull {
         it.text?.toString().equals(label, true) || it.contentDescription?.toString().equals(label, true)
     }
+    // Compose can expose the label as a virtual child of the semantic owner.
+    // Do not match arbitrary descendants: the containing pane has many labeled controls.
+    private fun AccessibilityNodeInfo.hasDirectDescription(expected: String): Boolean =
+        contentDescription?.toString() == expected || (contentDescription == null &&
+            (0 until childCount).any { getChild(it)?.contentDescription?.toString() == expected })
+
     private fun performChatAction(chat: String, action: String) {
         waitUntil("chat accessibility action $action") {
             val row = nodes().firstOrNull { candidate ->
-                candidate.contentDescription?.toString() == chat &&
-                    candidate.actionList.any { it.label?.toString() == action }
+                candidate.hasDirectDescription(chat) && candidate.actionList.any { it.label?.toString() == action }
             }
             val button = row?.actionList?.firstOrNull { it.label?.toString() == action }
             row != null && button != null && row.performAction(button.id)
         }
     }
-    private fun pollField(label: String) = nodes().firstOrNull {
-        it.isEditable && it.contentDescription?.toString() == label
+    private fun editableForLabel(label: String) = nodes().firstOrNull {
+        it.isEditable && it.hasDirectDescription(label)
     }
+    private fun pollField(label: String) = editableForLabel(label)
 
     private fun enterPollField(label: String, value: String) {
         waitUntil("editable poll field $label") { pollField(label) != null }
@@ -1039,15 +1079,14 @@ private class ActionsWire : WireTransport {
         }
         return CompletableFuture.completedFuture(Unit)
     }
-    fun emitReactions() {
-        listener.binary(PacketCodec.encode(Packet(10, 0, 0, 155, LocalContract.fields(
-            "chatId" to num(1), "messageId" to num(11), "counters" to Value.Array(listOf(
-                LocalContract.fields("reaction" to Value.Text("🔥"), "count" to num(2))))))))
+    private fun emitEvent(opcode: Int, body: Value) {
+        listener.binary(PacketCodec.encode(Packet(MaxClientCompatibility.WIRE_VERSION, 0, 0, opcode, body)))
     }
-    fun emitOldOriginal() {
-        listener.binary(PacketCodec.encode(Packet(11, 0, 0, 128,
-            LocalContract.fields("chatId" to num(1), "message" to msg(10, "MICA_TEST_D original", 7)))))
-    }
+    fun emitReactions() = emitEvent(155, LocalContract.fields(
+        "chatId" to num(1), "messageId" to num(11), "counters" to Value.Array(listOf(
+            LocalContract.fields("reaction" to Value.Text("🔥"), "count" to num(2))))))
+    fun emitOldOriginal() = emitEvent(128, LocalContract.fields(
+        "chatId" to num(1), "message" to msg(10, "MICA_TEST_D original", 7)))
     override fun ping(): CompletableFuture<Unit> = CompletableFuture.completedFuture(Unit)
     override fun abort(problem: NetworkProblem) = Unit
     override fun close() = Unit

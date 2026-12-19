@@ -66,7 +66,7 @@ class MimpUpdatePartFilesTest {
         val realCache = folder.newFolder("actual-cache")
         val staging = File(realCache, "mimp-updates").apply { mkdir() }
         val cacheAlias = File(folder.newFolder(), "cache-alias")
-        Files.createSymbolicLink(cacheAlias.toPath(), realCache.toPath())
+        createTestSymbolicLink(cacheAlias.toPath(), realCache.toPath())
         try {
             val partial = File(staging, "mimp-update-13.part").apply { writeText("interrupted") }
             val directory = MimpUpdatePartFiles.directoryIn(cacheAlias)
@@ -78,18 +78,24 @@ class MimpUpdatePartFilesTest {
         }
     }
 
-    @Test fun ignoresSymlinksAndOtherDirectories() {
+    @Test fun ignoresOtherDirectories() {
+        val outside = folder.newFolder("foreign-cache")
+        val target = File(outside, "mimp-update-11.part").apply { writeText("protected") }
+        assertEquals(0, MimpUpdatePartFiles().pruneAbandoned(outside))
+        assertEquals("protected", target.readText())
+    }
+
+    @Test fun ignoresSymlinks() {
         val staging = folder.newFolder("mimp-updates")
         val outside = folder.newFolder("foreign-cache")
         val target = File(outside, "mimp-update-11.part").apply { writeText("protected") }
         val link = File(staging, "mimp-update-12.part")
         val linkedRoot = File(folder.newFolder(), "mimp-updates")
-        Files.createSymbolicLink(link.toPath(), target.toPath())
-        Files.createSymbolicLink(linkedRoot.toPath(), outside.toPath())
+        createTestSymbolicLink(link.toPath(), target.toPath())
         try {
+            createTestSymbolicLink(linkedRoot.toPath(), outside.toPath())
             val files = MimpUpdatePartFiles()
             assertEquals(0, files.pruneAbandoned(staging))
-            assertEquals(0, files.pruneAbandoned(outside))
             assertEquals(0, files.pruneAbandoned(linkedRoot))
             assertTrue(Files.isSymbolicLink(link.toPath()))
             assertEquals("protected", target.readText())

@@ -108,7 +108,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
                 "Recreated gallery selected different photos"
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val order = selectedBeforeRecreation.map { restoredTiles[it].stateDescription?.toString() }
+                val order = selectedBeforeRecreation.map { restoredTiles[it].photoControl().stateDescription?.toString() }
                 check(order == listOf("Выбрана под номером 1", "Выбрана под номером 2")) {
                     "Recreated gallery changed photo selection order: $order"
                 }
@@ -122,11 +122,11 @@ internal class GalleryScenario(private val test: Instrumentation) {
             val shown = nodes().count { it.contentDescription?.toString() == "Фотография" }
             check(shown >= 10) { "Expected fixtures in expanded gallery, got $shown" }
             for (tile in nodes().filter { it.contentDescription?.toString() == "Фотография" }) {
-                if (!tile.isSelected && tap(tile)) SystemClock.sleep(35)
+                if (!tile.photoSelected() && tap(tile)) SystemClock.sleep(35)
                 if (find("Добавить · 10") != null) break
             }
             waitFor("Добавить · 10")
-            nodes().firstOrNull { it.contentDescription?.toString() == "Фотография" && !it.isSelected }?.let(::tap)
+            nodes().firstOrNull { it.contentDescription?.toString() == "Фотография" && !it.photoSelected() }?.let(::tap)
             waitFor("Добавить · 10")
             report("tabs, expansion and selection limit")
             click("Свернуть панель")
@@ -139,7 +139,7 @@ internal class GalleryScenario(private val test: Instrumentation) {
             click("Прикрепить вложение")
             waitFor("Фотография")
             check(nodes().none {
-                it.contentDescription?.toString() == "Фотография" && it.isSelected
+                it.contentDescription?.toString() == "Фотография" && it.photoSelected()
             }) { "Closing the sheet retained unconfirmed selections" }
             click("Закрыть панель вложений")
             waitAbsent("Галерея")
@@ -326,14 +326,19 @@ internal class GalleryScenario(private val test: Instrumentation) {
 
     private fun bounds(node: AccessibilityNodeInfo): Rect = Rect().also(node::getBoundsInScreen)
 
+    // Compose may export the photo label on a virtual child of the actual checkbox.
+    private fun AccessibilityNodeInfo.photoControl() = if (isCheckable) this else
+        checkNotNull(parent).also { check(it.isCheckable) { "Photo label is not owned by a checkbox" } }
+    private fun AccessibilityNodeInfo.photoSelected(): Boolean = photoControl().isChecked
+
     private fun galleryTiles() = nodes().filter { it.contentDescription?.toString() == "Фотография" }
     private fun selectedTilePositions(tiles: List<AccessibilityNodeInfo>) =
-        tiles.mapIndexedNotNull { index, tile -> index.takeIf { tile.isSelected } }
+        tiles.mapIndexedNotNull { index, tile -> index.takeIf { tile.photoSelected() } }
     private fun waitForSelectedGalleryTiles(count: Int): List<AccessibilityNodeInfo> {
         val end = SystemClock.uptimeMillis() + 12000
         do {
             val tiles = galleryTiles()
-            if (tiles.count { it.isSelected } == count) return tiles
+            if (tiles.count { it.photoSelected() } == count) return tiles
             SystemClock.sleep(100)
         } while (SystemClock.uptimeMillis() < end)
         error("Missing UI: $count selected gallery photos")
