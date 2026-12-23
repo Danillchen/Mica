@@ -3,7 +3,6 @@ package mica.android
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
@@ -208,14 +207,7 @@ internal object OutgoingPhotoThumbnails {
                     )
                 }
             }
-            if (orientation == PhotoOrientation()) return thumbnail
-            val matrix = Matrix().apply {
-                setRotate(orientation.rotation.toFloat())
-                if (orientation.reflectX) postScale(-1f, 1f)
-            }
-            return Bitmap.createBitmap(
-                thumbnail, 0, 0, thumbnail.width, thumbnail.height, matrix, true
-            ).also { if (it !== thumbnail) thumbnail.recycle() }
+            return thumbnail.orientDecodedPhoto(orientation)
 
         } catch (
             error: CancellationException

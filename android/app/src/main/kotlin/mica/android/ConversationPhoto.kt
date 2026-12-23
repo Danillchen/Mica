@@ -1,9 +1,8 @@
 package mica.android
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
@@ -28,12 +27,14 @@ private enum class PhotoLoadState {
     Unavailable
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun ConversationPhoto(
     attachment: ChatAttachment.Photo,
     modifier: Modifier = Modifier,
     allowNetwork: Boolean = false,
     interactive: Boolean = true,
+    onMenu: ((ChatAttachment.Photo) -> Unit)? = null,
     forcedAspectRatio: Float? = null,
     imageContentScale: ContentScale = ContentScale.Fit,
     onOpen: (ChatAttachment.Photo) -> Unit = {}
@@ -66,80 +67,27 @@ internal fun ConversationPhoto(
         (forcedAspectRatio ?: detectedAspect)
             .coerceIn(0.65f, 2.0f)
 
-    var retryVersion by remember(
-        attachment.id,
-        previewUrl,
-        baseUrl
-    ) {
-        mutableIntStateOf(0)
+    val sources = remember(attachment.id, previewUrl, baseUrl) { listOfNotNull(previewUrl, baseUrl).distinct() }
+    var retryVersion by remember(sources) { mutableIntStateOf(0) }
+    var bitmap by remember(attachment.id, sources, allowNetwork) {
+        mutableStateOf(if (allowNetwork) sources.firstNotNullOfOrNull(AttachmentImageLoader::cached) else null)
+    }
+    var loadState by remember(attachment.id, sources, allowNetwork) {
+        mutableStateOf(when {
+            !allowNetwork -> PhotoLoadState.Waiting
+            bitmap != null -> PhotoLoadState.Ready
+            sources.isEmpty() -> PhotoLoadState.Unavailable
+            else -> PhotoLoadState.Loading
+        })
     }
 
-    var bitmap by remember(
-        attachment.id,
-        previewUrl,
-        baseUrl
-    ) {
-        mutableStateOf<Bitmap?>(null)
-    }
-
-    var loadState by remember(
-        attachment.id,
-        previewUrl,
-        baseUrl
-    ) {
-        mutableStateOf(PhotoLoadState.Waiting)
-    }
-
-    LaunchedEffect(
-        attachment.id,
-        previewUrl,
-        baseUrl,
-        retryVersion,
-        allowNetwork
-    ) {
-
-        bitmap = null
-
-        if (!allowNetwork) {
-            loadState = PhotoLoadState.Waiting
-            return@LaunchedEffect
+    if (allowNetwork && bitmap == null && sources.isNotEmpty()) {
+        LaunchedEffect(attachment.id, sources, retryVersion) {
+            loadState = PhotoLoadState.Loading
+            val loaded = sources.firstNotNullOfOrNull { AttachmentImageLoader.load(it) }
+            bitmap = loaded
+            loadState = if (loaded == null) PhotoLoadState.Failed else PhotoLoadState.Ready
         }
-
-        val candidates = listOfNotNull(
-            previewUrl,
-            baseUrl
-        ).distinct()
-
-        if (candidates.isEmpty()) {
-            loadState = PhotoLoadState.Unavailable
-            return@LaunchedEffect
-        }
-
-        loadState = PhotoLoadState.Loading
-
-        val cachedImage = candidates
-            .firstNotNullOfOrNull {
-                AttachmentImageLoader.cached(it)
-            }
-
-        if (cachedImage != null) {
-            bitmap = cachedImage
-            loadState = PhotoLoadState.Ready
-            return@LaunchedEffect
-        }
-
-        for (url in candidates) {
-            val loaded =
-                AttachmentImageLoader.load(url)
-
-            if (loaded != null) {
-                bitmap = loaded
-                loadState = PhotoLoadState.Ready
-                return@LaunchedEffect
-            }
-        }
-
-        loadState = PhotoLoadState.Failed
     }
 
     val shape = Metrics.shape
@@ -147,10 +95,12 @@ internal fun ConversationPhoto(
     // A disabled clickable can still intercept a pointer gesture. Omit it so the bubble selects.
     val tap = when {
         !interactive -> Modifier
-        loadState == PhotoLoadState.Ready && image != null ->
-            Modifier.clickable(onClickLabel = "Открыть фотографию", role = Role.Button) { onOpen(attachment) }
+        loadState == PhotoLoadState.Loading || (loadState == PhotoLoadState.Ready && image != null) ->
+            Modifier.combinedClickable(onClickLabel = "Открыть фотографию", role = Role.Button,
+                onLongClickLabel = "Действия с сообщением", onLongClick = onMenu?.let { show -> { show(attachment) } }) { onOpen(attachment) }
         loadState == PhotoLoadState.Failed ->
-            Modifier.clickable(onClickLabel = "Повторить загрузку", role = Role.Button) { retryVersion++ }
+            Modifier.combinedClickable(onClickLabel = "Повторить загрузку", role = Role.Button,
+                onLongClickLabel = "Действия с сообщением", onLongClick = onMenu?.let { show -> { show(attachment) } }) { retryVersion++ }
         else -> Modifier
     }
 

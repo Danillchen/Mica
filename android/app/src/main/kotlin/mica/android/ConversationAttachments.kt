@@ -19,6 +19,8 @@ internal fun ConversationAttachments(
     modifier: Modifier = Modifier,
     fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
     onFileAction: ((ChatAttachment.File) -> Unit)? = null,
+    onMenu: (() -> Unit)?,
+    onPhotoMenu: ((ChatAttachment.Photo) -> Unit)?,
     onOpenPhoto: (PhotoAlbumIdentity, Int) -> Unit
 ) {
     if (attachments.isEmpty()) return
@@ -39,6 +41,7 @@ internal fun ConversationAttachments(
             PhotoAlbum(
                 photos = photos,
                 interactive = interactive,
+                onMenu = onPhotoMenu,
                 onOpen = { index -> if (interactive) onOpenPhoto(album, index) }
             )
         }
@@ -48,7 +51,7 @@ internal fun ConversationAttachments(
                 when (attachment) {
 
                     is ChatAttachment.Video, is ChatAttachment.Audio ->
-                        MediaTile(attachment, messageId, player, interactive)
+                        MediaTile(attachment, messageId, player, interactive, onMenu)
 
                     is ChatAttachment.File -> {
                         val transfer =
@@ -94,6 +97,7 @@ internal fun ConversationAttachments(
 private fun PhotoAlbum(
     photos: List<ChatAttachment.Photo>,
     interactive: Boolean,
+    onMenu: ((ChatAttachment.Photo) -> Unit)?,
     onOpen: (Int) -> Unit
 ) {
     when (photos.size) {
@@ -103,6 +107,7 @@ private fun PhotoAlbum(
                 modifier = Modifier.fillMaxWidth(),
                 allowNetwork = true,
                 interactive = interactive,
+                onMenu = onMenu,
                 onOpen = { onOpen(0) },
                 imageContentScale = ContentScale.Fit
             )
@@ -120,6 +125,7 @@ private fun PhotoAlbum(
                         modifier = Modifier.weight(1f),
                         allowNetwork = true,
                         interactive = interactive,
+                        onMenu = onMenu,
                         onOpen = { onOpen(index) },
                         forcedAspectRatio = 1f,
                         imageContentScale = ContentScale.Crop
@@ -139,6 +145,7 @@ private fun PhotoAlbum(
                     modifier = Modifier.fillMaxWidth(),
                     allowNetwork = true,
                     interactive = interactive,
+                    onMenu = onMenu,
                     onOpen = { onOpen(0) },
                     forcedAspectRatio = 1.45f,
                     imageContentScale = ContentScale.Crop
@@ -155,6 +162,7 @@ private fun PhotoAlbum(
                             modifier = Modifier.weight(1f),
                             allowNetwork = true,
                             interactive = interactive,
+                            onMenu = onMenu,
                             onOpen = { onOpen(index + 1) },
                             forcedAspectRatio = 1f,
                             imageContentScale = ContentScale.Crop
@@ -182,6 +190,7 @@ private fun PhotoAlbum(
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
                                 interactive = interactive,
+                                onMenu = onMenu,
                                 onOpen = { onOpen(row * 2 + column) },
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop
@@ -210,6 +219,7 @@ private fun PhotoAlbum(
                                 modifier = Modifier.weight(1f),
                                 allowNetwork = true,
                                 interactive = interactive,
+                                onMenu = onMenu,
                                 onOpen = { onOpen(row * 2 + column) },
                                 forcedAspectRatio = 1f,
                                 imageContentScale = ContentScale.Crop

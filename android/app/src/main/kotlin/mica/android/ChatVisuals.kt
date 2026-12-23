@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.*
 
 internal enum class Symbol {
     Search, Menu, Close, Back, Pin, Unpin, Reply, Copy, Forward, Edit, Delete, Select, Check,
-    Smile, Send, Clock, Down, Grip, Settings, Attachment, Poll, Folder, More, Arrow
+    Smile, Send, Clock, Down, Grip, Settings, Attachment, Poll, Folder, More, Arrow, Share, SelectText, Saved, Download
 }
 
 @Composable
@@ -35,6 +35,19 @@ internal fun LineIcon(symbol: Symbol, size: Dp = 21.dp, color: Color = Palette.i
         fun dot(x: Int, y: Int) = drawCircle(color, 1.45f * unit, point(x, y))
         fun ring(x: Int, y: Int, r: Float) = drawCircle(color, r * unit, point(x, y), style = stroke)
         when (symbol) {
+            Symbol.Share -> {
+                ring(5, 12, 2.5f); ring(18, 5, 2.5f); ring(18, 19, 2.5f)
+                line(7, 11, 16, 6); line(7, 13, 16, 18)
+            }
+            Symbol.SelectText -> {
+                line(4, 8, 4, 5, 15, 5, 15, 8); line(9, 5, 9, 18); line(6, 18, 12, 18)
+                line(17, 3, 21, 3); line(19, 3, 19, 21); line(17, 21, 21, 21)
+            }
+            Symbol.Download -> {
+                line(12, 3, 12, 15); line(7, 10, 12, 15, 17, 10)
+                line(4, 16, 4, 20, 20, 20, 20, 16)
+            }
+            Symbol.Saved -> line(6, 3, 18, 3, 18, 21, 12, 17, 6, 21, 6, 3)
             Symbol.Search -> { ring(10, 10, 7f); line(15, 15, 21, 21) }
             Symbol.Menu -> { dot(12, 5); dot(12, 12); dot(12, 19) }
             Symbol.More -> { dot(5, 12); dot(12, 12); dot(19, 12) }

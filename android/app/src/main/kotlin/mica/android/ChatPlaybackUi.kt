@@ -4,8 +4,9 @@ import android.content.Context
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.os.Build
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -152,20 +153,23 @@ private fun SeekBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun MediaTile(item: ChatAttachment, id: String, player: ConversationPlayer, enabled: Boolean) {
+internal fun MediaTile(item: ChatAttachment, id: String, player: ConversationPlayer, enabled: Boolean, onMenu: (() -> Unit)?) {
     val active = player.key == item.mediaKey(id)
     val action = { if (enabled) player.open(id, item) }
     if (item is ChatAttachment.Video) {
         val thumb = item.thumbnail
         var picture by remember(thumb) { mutableStateOf(thumb?.let(AttachmentImageLoader::cached)) }
         if (thumb != null && picture == null) LaunchedEffect(thumb) { picture = AttachmentImageLoader.load(thumb) }
-        val tap = if (enabled) Modifier.clickable(onClick = action) else Modifier
+        val tap = if (enabled) Modifier.semantics { contentDescription = "Воспроизвести видео" }
+            .combinedClickable(role = androidx.compose.ui.semantics.Role.Button, onClick = action,
+                onLongClickLabel = "Действия с сообщением", onLongClick = onMenu) else Modifier
         Box(Modifier.fillMaxWidth().aspectRatio(videoAspect(item).coerceIn(.9f, 2.2f))
             .clip(Metrics.compact).background(Palette.canvas).then(tap),
             contentAlignment = Alignment.Center) {
             picture?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            PlayControl(player, false, "Воспроизвести видео", interactive = enabled, click = action)
+            PlayControl(player, false, "Воспроизвести видео", interactive = false, click = action)
             BasicText(mediaTime(item.durationMs()), Modifier.align(Alignment.BottomStart).padding(6.dp)
                 .background(Palette.scrim, Metrics.compact).padding(horizontal = 6.dp, vertical = 2.dp),
                 style = Type.metadata.copy(color = Palette.ink))
@@ -199,45 +203,36 @@ internal fun VideoOverlay(player: ConversationPlayer) {
     val video = player.video ?: return
     Dialog(onDismissRequest = player::stop,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().background(Palette.canvas).safeDrawingPadding()) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val motion = rememberMediaDismissMotion(player.key to video.id)
+        Column(Modifier.fillMaxSize().then(motion.backdrop()).safeDrawingPadding()) {
+            Row(Modifier.fillMaxWidth().then(motion.chrome()), verticalAlignment = Alignment.CenterVertically) {
                 IconControl(Symbol.Back, "Закрыть видео", onClick = player::stop)
                 BasicText("Видео", style = Type.title)
             }
-            val error = player.error
-            val dismissSwipe = Modifier.mediaSwipeToDismiss(
-                gestureKey = player.key to video.id,
-                onDismiss = player::stop
-            )
-            // Only the central viewer owns the gesture; the header and seek/play row stay separate.
-            Box(Modifier.weight(1f).fillMaxWidth().then(if (error == null) dismissSwipe else Modifier),
-                contentAlignment = Alignment.Center
-            ) {
-                if (error != null) {
-                    // This sibling covers the blank area without intercepting the retry button.
-                    Box(Modifier.matchParentSize().then(dismissSwipe))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        BasicText(error, style = Type.secondary)
-                        MessageActionText("Повторить", player::toggle)
-                    }
-                } else if (player.loading) {
-                    BasicText(if (player.percent < 0) "Загрузка видео…" else "Загрузка видео  ${player.percent}%",
-                        style = Type.label)
-                } else {
-                    AndroidView(factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(holder: SurfaceHolder) = player.bind(holder)
-                                override fun surfaceDestroyed(holder: SurfaceHolder) = player.unbind(holder)
-                                override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) = Unit
-                            })
+            // Gestures outside the picture area belong to the header and the seek/play row.
+            Box(Modifier.weight(1f).fillMaxWidth().mediaSwipeToDismiss(motion, onDismiss = player::stop)) {
+                Box(Modifier.fillMaxSize().then(motion.content()), contentAlignment = Alignment.Center) {
+                    val error = player.error
+                    when {
+                        error != null -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            BasicText(error, style = Type.secondary)
+                            MessageActionText("Повторить", player::toggle)
                         }
-                    }, update = { it.keepScreenOn = player.playing },
-                        modifier = Modifier.aspectRatio(videoAspect(video)))
+                        player.loading -> BasicText(
+                            if (player.percent < 0) "Загрузка видео…" else "Загрузка видео  ${player.percent}%",
+                            style = Type.label
+                        )
+                        else -> AndroidView(
+                            factory = { ctx -> PlaybackTexture(ctx, player) },
+                            onRelease = { it.detachVideo() },
+                            update = { it.keepScreenOn = player.playing },
+                            modifier = Modifier.aspectRatio(videoAspect(video))
+                        )
+                    }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(Metrics.inset), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
+            Row(Modifier.fillMaxWidth().then(motion.chrome()).padding(Metrics.inset),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Metrics.inset)) {
                 PlayControl(player, true, "Воспроизвести видео") {
                     if (player.loading) player.stop() else player.toggle()
                 }
@@ -246,5 +241,34 @@ internal fun VideoOverlay(player: ConversationPlayer) {
                 BasicText(mediaTime(player.duration), style = Type.metadata)
             }
         }
+    }
+}
+
+// TextureView follows the same Compose transform and alpha as the photo; a separate SurfaceView
+// layer can otherwise leave a stationary or black rectangle behind during the drag.
+private class PlaybackTexture(context: Context, private val player: ConversationPlayer) :
+    TextureView(context), TextureView.SurfaceTextureListener {
+    private var output: Surface? = null
+
+    init { surfaceTextureListener = this }
+
+    override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
+        detachVideo()
+        output = Surface(texture).also(player::bind)
+    }
+
+    override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
+        detachVideo()
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+    override fun onSurfaceTextureSizeChanged(texture: SurfaceTexture, width: Int, height: Int) = Unit
+
+    fun detachVideo() {
+        val surface = output ?: return
+        output = null
+        player.unbind(surface)
+        surface.release()
     }
 }

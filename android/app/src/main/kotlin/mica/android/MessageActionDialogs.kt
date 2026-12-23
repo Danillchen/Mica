@@ -11,6 +11,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -54,6 +58,7 @@ private data class MessageAction(val label: String, val icon: Symbol, val invoke
 
 @Composable
 internal fun MessageContextMenu(
+    anchor: MessageMenuAnchor,
     rights: MessageActionRights,
     reactions: mica.network.ReactionSummary,
     reactionPending: Boolean,
@@ -70,13 +75,13 @@ internal fun MessageContextMenu(
     onDelete: () -> Unit,
     onSelect: () -> Unit,
     onSave: (() -> Unit)? = null,
+    onExportPhoto: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onSelectText: (() -> Unit)? = null
 ) {
-    ActionPanel("Действия с сообщением", onDismiss) {
+    FloatingMessageMenu(anchor, onDismiss) {
         if (reactionPending || onReact != null) {
-            if (reactionPending) ReactionPendingHint()
-            ReactionPicker(reactions.mine, enabled = !reactionPending && onReact != null) {
+            ReactionPicker(reactions.mine, reactionPending, enabled = !reactionPending && onReact != null) {
                 if (!reactionPending && onReact?.invoke(it) == true) onDismiss()
             }
         }
@@ -84,25 +89,44 @@ internal fun MessageContextMenu(
             MessageAction("Ответить", Symbol.Reply, onReply).takeIf { rights.reply },
             MessageAction("Копировать", Symbol.Copy, onCopy).takeIf { rights.copy },
             MessageAction("Переслать", Symbol.Forward, onForward).takeIf { rights.forward },
+            onExportPhoto?.let { MessageAction("Сохранить фото", Symbol.Download, it) },
             MessageAction("Изменить", Symbol.Edit, onEdit).takeIf { rights.edit },
-            onPin?.let { MessageAction(if (pinned) "Открепить" else "Закрепить",
-                if (pinned) Symbol.Unpin else Symbol.Pin, it) },
             MessageAction("Выбрать", Symbol.Select, onSelect).takeIf { rights.select },
             MessageAction("Кто отреагировал", Symbol.Smile, onDetails).takeIf { reactions.counts.isNotEmpty() },
             onPack?.let { MessageAction("Открыть набор", Symbol.Folder, it) },
-            MessageAction("Удалить", Symbol.Delete, onDelete).takeIf { rights.delete },
-            onSave?.let { MessageAction("В избранное", Symbol.Folder, it) },
-            onSelectText?.let { MessageAction("Выделить текст", Symbol.Select, it) },
-            onShare?.let { MessageAction("Поделиться", Symbol.Arrow, it) }
+            onPin?.let { MessageAction(if (pinned) "Открепить" else "Закрепить",
+                if (pinned) Symbol.Unpin else Symbol.Pin, it) },
+            onSave?.let { MessageAction("В избранное", Symbol.Saved, it) },
+            onSelectText?.let { MessageAction("Выделить текст", Symbol.SelectText, it) },
+            onShare?.let { MessageAction("Поделиться", Symbol.Share, it) }
         )
-        val columns = if (LocalConfiguration.current.screenWidthDp >= 520) 3 else 2
-        actions.chunked(columns).forEach { group ->
-            Row(Modifier.fillMaxWidth()) {
-                group.forEach { item ->
-                    MenuRow(item.label, { onDismiss(); item.invoke() }, Modifier.weight(1f),
-                        destructive = item.icon == Symbol.Delete, icon = item.icon)
+        val scroll = rememberScrollState()
+        if (actions.isNotEmpty() || rights.delete) Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false)
+                .clip(Metrics.large).background(Palette.panel)
+                .border(Metrics.hairline, Palette.line, Metrics.large).padding(Metrics.small)
+        ) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false)
+                .drawWithContent {
+                    drawContent()
+                    if (scroll.maxValue > 0) {
+                        val h = size.height
+                        val thumb = (h * h / (h + scroll.maxValue)).coerceAtLeast(18.dp.toPx()).coerceAtMost(h)
+                        val y = (h - thumb) * scroll.value / scroll.maxValue
+                        val x = size.width - 1.dp.toPx()
+                        drawLine(Palette.disabled, Offset(x, y), Offset(x, y + thumb), 2.dp.toPx(), StrokeCap.Round)
+                    }
                 }
-                repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
+                .verticalScroll(scroll)
+            ) {
+                actions.forEachIndexed { index, item ->
+                    if (index > 0 && item.icon == Symbol.Select) DividerLine()
+                    MenuRow(item.label, { onDismiss(); item.invoke() }, icon = item.icon)
+                }
+            }
+            if (rights.delete) {
+                if (actions.isNotEmpty()) DividerLine()
+                MenuRow("Удалить", { onDismiss(); onDelete() }, destructive = true, icon = Symbol.Delete)
             }
         }
     }

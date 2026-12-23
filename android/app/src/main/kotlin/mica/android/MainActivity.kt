@@ -400,25 +400,29 @@ class MainActivity : ComponentActivity() {
             .getMimeTypeFromExtension(extension)
             ?: "application/octet-stream"
 
-        val intent = Intent(
-            Intent.ACTION_CREATE_DOCUMENT
-        ).apply {
-
-            addCategory(Intent.CATEGORY_OPENABLE)
-
-            type = mime
-
-            putExtra(
-                Intent.EXTRA_TITLE,
-                downloaded.displayName
-            )
-        }
-
         val request = attachmentExport.begin(downloaded, archiveGeneration) ?: return
+        launchExport(request, mime, downloaded.displayName, downloaded.file.takeIf { archiveGeneration == null })
+    }
 
+    internal fun savePhoto(photo: PhotoExport) {
+        if (exportingFile || pendingAttachmentPicker != null || galleryPermissionPending ||
+            !model.state.value.hasExportSnapshot || isFinishing || isDestroyed
+        ) return
+        val request = attachmentExport.begin(photo) ?: return
+        launchExport(request, photo.mime, photo.name, null)
+    }
+
+    private fun launchExport(
+        request: AttachmentExportRequest.Ticket<AttachmentExportViewModel.Source>,
+        mime: String, name: String, cachedDocument: java.io.File?
+    ) {
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = mime
+            putExtra(Intent.EXTRA_TITLE, name)
+        }
         try {
-
-            if (archiveGeneration == null) MediaCache.documents(applicationContext).retain(downloaded.file)
+            if (cachedDocument != null) MediaCache.documents(applicationContext).retain(cachedDocument)
             documentExportLauncher.launch(intent)
 
             NetDiagnostics.write(

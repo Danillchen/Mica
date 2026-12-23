@@ -15,7 +15,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class AttachmentExportViewModel(application: Application) : AndroidViewModel(application) {
-    internal data class Source(val downloaded: AttachmentFileLoader.DownloadedFile, val archiveGeneration: Long?)
+    internal sealed interface Source {
+        class Document(val downloaded: AttachmentFileLoader.DownloadedFile, val archiveGeneration: Long?) : Source
+        class Image(val photo: PhotoExport) : Source
+    }
     private val request = AttachmentExportRequest<Source>()
     private var writer: Job? = null
     private var nextEpoch = 0L
@@ -28,7 +31,9 @@ internal class AttachmentExportViewModel(application: Application) : AndroidView
     fun keepsSession() = request.keepsSession(exportEpoch)
 
     fun begin(source: AttachmentFileLoader.DownloadedFile, archiveGeneration: Long? = null) =
-        exportEpoch?.let { request.begin(Source(source, archiveGeneration), it) }
+        exportEpoch?.let { request.begin(Source.Document(source, archiveGeneration), it) }
+
+    fun begin(photo: PhotoExport) = exportEpoch?.let { request.begin(Source.Image(photo), it) }
 
     fun launchFailed(ticket: AttachmentExportRequest.Ticket<Source>) =
         request.launchFailed(ticket)
@@ -68,20 +73,25 @@ internal class AttachmentExportViewModel(application: Application) : AndroidView
             try {
                 withContext(Dispatchers.IO) {
                     val coroutine = currentCoroutineContext()
-                    val source = ticket.source.downloaded
-                    val root = if (ticket.source.archiveGeneration != null)
-                        File(context.noBackupFilesDir, DELETED_ARCHIVE_DIRECTORY)
-                    else File(context.cacheDir, "mica-attachments")
-                    copyAttachmentExportFromDirectory(root, source.file, source.size,
-                        verifyActive = {
-                            coroutine.ensureActive()
-                            if (ticket.sessionEpoch != currentSessionEpoch() || ticket.source.archiveGeneration?.let { it != archiveGeneration() } == true)
-                                throw CancellationException("Attachment export expired")
-                        },
-                        openDestination = {
-                            context.contentResolver.openOutputStream(destination, "wt")
-                                ?: error("Destination unavailable")
-                        })
+                    val source = ticket.source
+                    val generation = (source as? Source.Document)?.archiveGeneration
+                    fun verifyActive() {
+                        coroutine.ensureActive()
+                        if (ticket.sessionEpoch != currentSessionEpoch() ||
+                            generation?.let { it != archiveGeneration() } == true
+                        ) throw CancellationException("Attachment export expired")
+                    }
+                    fun openDestination() = context.contentResolver.openOutputStream(destination, "wt")
+                        ?: error("Destination unavailable")
+                    when (source) {
+                        is Source.Image -> source.photo.write(::verifyActive, ::openDestination)
+                        is Source.Document -> {
+                            val root = if (generation != null) File(context.noBackupFilesDir, DELETED_ARCHIVE_DIRECTORY)
+                                else File(context.cacheDir, "mica-attachments")
+                            copyAttachmentExportFromDirectory(root, source.downloaded.file, source.downloaded.size,
+                                ::verifyActive, ::openDestination)
+                        }
+                    }
                 }
                 ensureActive()
                 if (ticket.sessionEpoch == currentSessionEpoch()) {

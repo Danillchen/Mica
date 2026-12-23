@@ -1,6 +1,5 @@
 package mica.android
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -39,6 +38,9 @@ internal fun PhotoViewer(
     initialIndex: Int = 0,
     album: PhotoAlbumIdentity? = null,
     opening: Long = 0,
+    saving: Boolean = false,
+    onSave: ((ChatAttachment.Photo) -> Unit)? = null,
+    onCancelSave: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
 
@@ -67,13 +69,14 @@ internal fun PhotoViewer(
         )
     ) {
 
+        val motion = rememberMediaDismissMotion(gestureAlbum to pagerState.currentPage)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Palette.canvas)
+                .then(motion.backdrop())
                 .mediaSwipeToDismiss(
                     enabled = zoomedPages[pagerState.currentPage] != true && !pagerState.isScrollInProgress,
-                    gestureKey = gestureAlbum to pagerState.currentPage,
+                    motion = motion,
                     onDismiss = onDismiss
                 )
         ) {
@@ -82,6 +85,7 @@ internal fun PhotoViewer(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxSize()
+                    .then(motion.content())
                     .safeDrawingPadding(),
                 beyondViewportPageCount = 1,
                 userScrollEnabled =
@@ -99,6 +103,7 @@ internal fun PhotoViewer(
                 }
                 ViewerImage(
                     photo = photos[page],
+                    fullResolution = page == pagerState.currentPage,
                     modifier = Modifier.fillMaxSize(),
                     zoomIdentity = zoomIdentity,
                     onBackgroundTap = onDismiss,
@@ -115,6 +120,7 @@ internal fun PhotoViewer(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(motion.chrome())
                     .statusBarsPadding()
                     .padding(
                         horizontal = 16.dp,
@@ -130,6 +136,15 @@ internal fun PhotoViewer(
                     onClick = onDismiss
                 )
 
+                val current = photos.getOrNull(pagerState.currentPage)
+                if (saving) {
+                    CancelPhotoSave(onCancelSave, Modifier.align(Alignment.CenterEnd))
+                } else if (current?.exportUrl != null && onSave != null) {
+                    IconControl(Symbol.Download, "Сохранить фото", Modifier.align(Alignment.CenterEnd)
+                        .clip(Metrics.shape).background(Palette.scrim), enabled = !pagerState.isScrollInProgress) {
+                        onSave(current)
+                    }
+                }
                 if (photos.size > 1) {
 
                     Box(
@@ -181,6 +196,7 @@ internal fun ViewerImage(
     photo: ChatAttachment.Photo,
     modifier: Modifier = Modifier,
     zoomIdentity: List<String>? = null,
+    fullResolution: Boolean = true,
     onZoomChanged: (Boolean) -> Unit = {},
     onBackgroundTap: () -> Unit = {}
 ) {
@@ -197,81 +213,35 @@ internal fun ViewerImage(
         }
     }
 
-    var retryVersion by remember(
-        photo.id,
-        photo.baseUrl,
-        photo.previewUrl
-    ) {
-        mutableIntStateOf(0)
+    val sources = remember(photo.baseUrl, photo.previewUrl) {
+        listOfNotNull(photo.baseUrl, photo.previewUrl).distinct()
+    }
+    var retryVersion by remember(photo.id, sources) { mutableIntStateOf(0) }
+    var bitmap by remember(photo.id, sources) {
+        // A visible thumbnail is available on the very first frame, before the network effect starts.
+        mutableStateOf(sources.firstNotNullOfOrNull(AttachmentImageLoader::cached))
+    }
+    var loadState by remember(photo.id, sources) {
+        mutableStateOf(if (bitmap != null) ViewerLoadState.Ready else ViewerLoadState.Loading)
     }
 
-    var bitmap by remember(
-        photo.id,
-        photo.baseUrl,
-        photo.previewUrl
-    ) {
-        mutableStateOf<Bitmap?>(null)
-    }
-
-    var loadState by remember(
-        photo.id,
-        photo.baseUrl,
-        photo.previewUrl
-    ) {
-        mutableStateOf(
-            ViewerLoadState.Loading
-        )
-    }
-
-    LaunchedEffect(
-        photo.id,
-        photo.baseUrl,
-        photo.previewUrl,
-        retryVersion
-    ) {
-
-        loadState = ViewerLoadState.Loading
-
-        val candidates = listOfNotNull(
-            photo.baseUrl,
-            photo.previewUrl
-        ).distinct()
-
-        // Display cached content immediately.
-
-        bitmap = candidates
-            .firstNotNullOfOrNull {
-                AttachmentImageLoader.cached(it)
-            }
-
-        if (bitmap != null) {
-            loadState = ViewerLoadState.Ready
-        }
-
-        // Prefer the original source URL.
-
+    LaunchedEffect(photo.id, sources, fullResolution, retryVersion) {
+        // Adjacent pager pages may use a preview. They must not queue large originals ahead of a tapped photo.
+        if (!fullResolution && bitmap != null) return@LaunchedEffect
+        val candidates = if (fullResolution) sources else listOfNotNull(photo.previewUrl).filter { it != photo.baseUrl }
+        if (!fullResolution && candidates.isEmpty()) return@LaunchedEffect
+        if (bitmap == null) loadState = ViewerLoadState.Loading
         for (url in candidates) {
-
-            val loaded =
-                AttachmentImageLoader.load(
-                    url,
-                    retainOriginal = url == photo.baseUrl && url != photo.previewUrl
-                )
-
+            val loaded = AttachmentImageLoader.load(
+                url, retainOriginal = fullResolution && url == photo.baseUrl && url != photo.previewUrl
+            )
             if (loaded != null) {
-
                 bitmap = loaded
                 loadState = ViewerLoadState.Ready
-
                 return@LaunchedEffect
             }
         }
-
-        loadState =
-            if (bitmap != null)
-                ViewerLoadState.Ready
-            else
-                ViewerLoadState.Failed
+        loadState = if (bitmap != null) ViewerLoadState.Ready else ViewerLoadState.Failed
     }
 
     Box(
@@ -354,6 +324,15 @@ internal fun ViewerImage(
                 ViewerLoadState.Ready -> Unit
             }
         }
+    }
+}
+
+@Composable
+internal fun CancelPhotoSave(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Control("Отменить сохранение фото", onClick, modifier.clip(Metrics.pill).background(Palette.scrim),
+        shape = Metrics.pill) {
+        MicaLoadingIndicator(diameter = 28.dp, color = Palette.ink)
+        LineIcon(Symbol.Close, 15.dp)
     }
 }
 

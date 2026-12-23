@@ -35,20 +35,33 @@ internal fun ReactionPendingHint() {
 }
 
 @Composable
-internal fun ReactionPicker(mine: String?, enabled: Boolean, choose: (String) -> Unit) {
+internal fun ReactionPicker(mine: String?, pending: Boolean, enabled: Boolean, choose: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     val choices = remember(mine) { (listOfNotNull(mine) + quick).distinct() }
-    Column(Modifier.fillMaxWidth().heightIn(max = 164.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        val rows = if (expanded) choices.chunked(5) else listOf(choices.take(4))
-        rows.forEachIndexed { index, group ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                group.forEach { emoji ->
-                    FeatureButton(emoji, mine == emoji, if (mine == emoji) "Убрать $emoji" else "Реакция $emoji", enabled) {
-                        choose(emoji)
+    val shape = if (expanded || pending) Metrics.large else Metrics.pill
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(shape).background(Palette.panel)
+        .border(Metrics.hairline, Palette.line, shape).padding(Metrics.small)) {
+        val columns = (maxWidth / Metrics.touch).toInt().coerceIn(2, 6)
+        val rows = if (expanded) choices.drop(columns - 1).chunked(columns) else emptyList()
+        Column(Modifier.fillMaxWidth().heightIn(max = minOf(184.dp, maxHeight * .63f))
+            .verticalScroll(rememberScrollState())) {
+            if (pending) Box(Modifier.padding(horizontal = Metrics.gap)) { ReactionPendingHint() }
+            (listOf(choices.take(columns - 1)) + rows).forEachIndexed { index, group ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    group.forEach { emoji ->
+                        val selected = mine == emoji
+                        Control(if (selected) "Убрать $emoji" else "Реакция $emoji", { choose(emoji) },
+                            Modifier.size(Metrics.touch).semantics { this.selected = selected },
+                            enabled = enabled, selected = selected, shape = Metrics.pill) {
+                            BasicText(emoji, style = uiStyle(color = if (enabled) Palette.ink else Palette.muted,
+                                fontSize = 21.sp), maxLines = 1)
+                        }
+                    }
+                    if (index == 0) Control(if (expanded) "Свернуть реакции" else "Все реакции",
+                        { expanded = !expanded }, shape = Metrics.pill, framed = true) {
+                        LineIcon(if (expanded) Symbol.Close else Symbol.Down, 17.dp, Palette.muted)
                     }
                 }
-                if (index == 0 && !expanded) FeatureButton("＋", hint = "Все реакции") { expanded = true }
             }
         }
     }

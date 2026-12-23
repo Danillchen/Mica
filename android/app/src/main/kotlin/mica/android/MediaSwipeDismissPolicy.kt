@@ -13,6 +13,8 @@ internal class MediaSwipeDismissPolicy(private val slop: Float, private val dist
     private var x = 0f
     private var y = 0f
 
+    val dragDistance: Float get() = if (phase == Phase.Downward) (y - slop).coerceAtLeast(0f) else 0f
+
     fun move(dx: Float, dy: Float): Phase {
         if (phase == Phase.Rejected) return phase
         x += dx
@@ -44,3 +46,7 @@ internal class MediaSwipeDismissPolicy(private val slop: Float, private val dist
 
     private fun dominantDownward(): Boolean = y > 0f && y >= abs(x) * 1.25f
 }
+
+/** Pulling down half a viewport reveals most of the conversation, without hiding the image before release. */
+internal fun mediaDragFraction(offset: Float, height: Float): Float =
+    if (height > 0f && height.isFinite() && offset.isFinite()) (offset * 2f / height).coerceIn(0f, 1f) else 0f

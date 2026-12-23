@@ -42,7 +42,7 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
     private val wire = ActionsWire()
 
     fun run(extended: Boolean = false, workspace: Boolean = false, profiles: Boolean = false,
-            interactive: Boolean = false, viewerOnly: Boolean = false) {
+            interactive: Boolean = false, viewerOnly: Boolean = false, mediaFlow: Boolean = false) {
         wire.workspace = workspace
         var leaveOpen = false
         val pins = if (workspace) LocalChatPins.read(context) else null
@@ -58,7 +58,11 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
             } }) { Network(wire, ProtocolLog {}, MaxMobileContract(DeviceProfile())) }
             val opened = test.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             activity.set(opened)
-            if (viewerOnly) {
+            if (mediaFlow) {
+                verifyChatMedia()
+                verifyPlayingVideo(opened as MainActivity)
+                completed = true
+            } else if (viewerOnly) {
                 verifyPhotoViewerDrag(opened as MainActivity)
                 completed = true
             } else if (profiles) {
@@ -694,6 +698,157 @@ internal class MessageActionsScenario(private val test: Instrumentation) {
         report("physical tap on failed photo selects the message instead of retrying")
     }
 
+    /** Exercise the full path from a late history response and an incoming message to the viewer. */
+    private fun verifyChatMedia() {
+        wire.mediaFlow = true
+        wire.deferGroupHistory = true
+        // This cache belongs to the instrumentation process. Never add a test URL handler to the app.
+        @Suppress("UNCHECKED_CAST")
+        val images = AttachmentImageLoader::class.java.getDeclaredField("cache").apply { isAccessible = true }
+            .get(AttachmentImageLoader) as android.util.LruCache<String, Bitmap>
+        for (i in 1..3) {
+            val bitmap = Bitmap.createBitmap(480, 240, Bitmap.Config.ARGB_8888)
+            val brush = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(listOf(0xff455951, 0xff514a41, 0xff485161)[i - 1].toInt())
+            brush.color = android.graphics.Color.WHITE
+            brush.textSize = 42f
+            canvas.drawText("Mimp  /  0$i", 122f, 138f, brush)
+            images.put(mediaFixtureUrl(i), bitmap)
+        }
+        click("Тест переписки Mimp")
+        waitUntil("delayed history ready") { wire.delayedHistory != null }
+        waitFor("Загрузка сообщений...")
+        wire.releaseHistory()
+        fun openPhoto(index: Int = 0) {
+            waitUntil("tappable photo $index") {
+                nodes().filter { it.contentDescription?.toString() == "Фотография" && it.isClickable }
+                    .sortedBy { bounds(it).top }.getOrNull(index)?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
+            }
+            waitFor("Закрыть фото")
+        }
+        fun drag(from: Float, to: Float) {
+            val rect = bounds(checkNotNull(ui.rootInActiveWindow))
+            val x = rect.centerX()
+            shell("input swipe $x ${rect.top + (rect.height() * from).toInt()} $x ${rect.top + (rect.height() * to).toInt()} 320")
+        }
+        openPhoto()
+        waitFor("1 из 2")
+        drag(.33f, .39f)
+        test.waitForIdleSync()
+        waitFor("Закрыть фото")
+        drag(.29f, .76f)
+        waitFor("Воспроизвести видео")
+        report("cached album opens after delayed history, short swipe returns, long swipe closes")
+        click("Воспроизвести видео")
+        waitFor("Закрыть видео")
+        waitFor("Не удалось воспроизвести")
+        drag(.28f, .73f)
+        waitAbsent("Закрыть видео")
+        openPhoto(1)
+        waitFor("2 из 2")
+        // Only the second page has validated bytes. A stale page-0 action cannot open this picker.
+        val originals = AttachmentImageLoader::class.java.getDeclaredField("completedOriginals")
+            .apply { isAccessible = true }.get(AttachmentImageLoader) as CompletedPhotoOriginals
+        val wasEnabled = originals.begin() != null
+        originals.setEnabled(true)
+        try {
+            val encoded = java.io.ByteArrayOutputStream().use { out ->
+                check(images.get(mediaFixtureUrl(2)).compress(Bitmap.CompressFormat.PNG, 100, out))
+                out.toByteArray()
+            }
+            check(originals.complete(checkNotNull(originals.begin()), mediaFixtureUrl(2), encoded))
+            click("Сохранить фото")
+            waitUntil("system document picker for the visible album page") {
+                ui.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true
+            }
+            waitUntil("suggested PNG name") { nodes().any { it.text?.toString()?.startsWith("Mimp-photo") == true } }
+            shell("input keyevent KEYCODE_BACK")
+            SystemClock.sleep(500)
+            if (ui.rootInActiveWindow?.packageName?.toString()?.endsWith(".documentsui") == true)
+                shell("input keyevent KEYCODE_BACK")
+            waitFor("2 из 2")
+            report("Save opens the document picker for page two and cancellation keeps the same viewer")
+        } finally {
+            originals.setEnabled(wasEnabled)
+        }
+        click("Закрыть фото")
+        report("second photo opens after closing the video")
+        wire.emitPhoto()
+        waitFor("Новое фото")
+        openPhoto(2)
+        waitAbsent("1 из 2")
+        click("Закрыть фото")
+        report("new incoming photo opens without re-entering the chat")
+
+        val boundsBefore = bounds(waitFor("Новое фото"))
+        longPress("Фотография")
+        waitFor("Сохранить фото")
+        waitFor("Ответить")
+        val root = bounds(checkNotNull(ui.rootInActiveWindow))
+        val firstAction = bounds(waitFor("Ответить"))
+        check(firstAction.width() < root.width() && root.contains(firstAction)) { "Menu is not a floating window" }
+        click("Все реакции")
+        waitFor("Свернуть реакции")
+        click("Свернуть реакции")
+        waitFor("Все реакции")
+        shell("input keyevent KEYCODE_BACK")
+        waitFor("Новое фото")
+        check(bounds(waitFor("Новое фото")) == boundsBefore) { "Menu moved conversation rows" }
+        longPress("Воспроизвести видео")
+        waitFor("Переслать")
+        shell("input tap ${root.left + 4} ${root.centerY()}")
+        waitFor("Воспроизвести видео")
+        waitAbsent("Закрыть видео")
+        report("photo/video long press, compact actions, reaction expansion, Back and outside touch")
+    }
+
+    /** Use the real Android decoder and texture output. Only the media source is local to the test APK. */
+    private fun verifyPlayingVideo(activity: MainActivity) {
+        val rendering = CountDownLatch(1)
+        val closed = "MICA_TEST_D video closed"
+        test.runOnMainSync {
+            val state = checkNotNull(ViewModelProvider(activity)[ChatsViewModel::class.java].conversation.value)
+            val video = state.messages.flatMap { it.attachments }.filterIsInstance<ChatAttachment.Video>().first()
+            activity.setContent {
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                val player = androidx.compose.runtime.remember {
+                    ConversationPlayer(context, scope, state.chat, MessageCatalog { _, _ -> error("Offline fixture") },
+                        createPlayer = {
+                            android.media.MediaPlayer().apply {
+                                setOnInfoListener { _, what, _ ->
+                                    if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)
+                                        rendering.countDown()
+                                    false
+                                }
+                            }
+                        },
+                        prepareSource = { _, media, _, _, _ ->
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                test.context.assets.openFd("mimp-video-test.mp4").use { asset ->
+                                    media.setDataSource(asset.fileDescriptor, asset.startOffset, asset.length)
+                                }
+                                media.prepare()
+                            }
+                        }
+                    )
+                }
+                androidx.compose.runtime.LaunchedEffect(player) { player.open("11", video) }
+                androidx.compose.runtime.DisposableEffect(player) { onDispose { player.stop() } }
+                MimpTheme {
+                    if (player.video == null) BasicText(closed) else VideoOverlay(player)
+                }
+            }
+        }
+        waitFor("Закрыть видео")
+        check(rendering.await(8, TimeUnit.SECONDS)) { "No decoded video frame on the texture" }
+        val rect = bounds(checkNotNull(ui.rootInActiveWindow))
+        val x = rect.centerX()
+        shell("input swipe $x ${rect.centerY() - rect.height()/5} $x ${rect.centerY() + rect.height()/4} 360")
+        waitFor(closed)
+        report("Android MediaPlayer decoded a local MP4, rendered a frame and closed on downward drag")
+    }
+
     private fun verifyPhotoViewerDrag(activity: MainActivity) {
         // Mount the real fullscreen Dialog/Pager without remote media or a production test hook.
         val photos = (1..2).map { ChatAttachment.Photo(it.toBigInteger(), null, null, 320, 240) }
@@ -907,7 +1062,17 @@ private fun Value?.fields() = (this as? Value.Object)?.fields.orEmpty()
 private const val sampleCode = "  hello()\n\tworld()\n"
 private const val photoSelectionAnchor = "MICA_TEST_D photo selection anchor"
 
+private fun mediaFixtureUrl(index: Int) = "https://fixture.invalid/mimp-$index.png"
+
 private class ActionsWire : WireTransport {
+    @Volatile var mediaFlow = false
+    private fun fixturePhoto(index: Int) = LocalContract.fields(
+        "_type" to Value.Text("PHOTO"), "photoId" to num(index.toLong()),
+        "width" to num(480), "height" to num(240), "previewUrl" to Value.Text(mediaFixtureUrl(index))
+    )
+    fun emitPhoto() = emitEvent(128, LocalContract.fields("chatId" to num(1),
+        "message" to msg(14, "Новое фото", 8, 1, "attaches" to Value.Array(listOf(fixturePhoto(3))))))
+
     var workspace = false
     @Volatile var selectionPhoto = false
     private fun sampleChats(): List<Value> {
@@ -1012,7 +1177,13 @@ private class ActionsWire : WireTransport {
                     LocalContract.fields("firstName" to Value.Text("Лена"), "lastName" to Value.Text("Морозова"))))),
                 LocalContract.fields("id" to num(9), "name" to Value.Text("Кирилл Сергеев"))
             )))
-            49 -> if (selectionPhoto && payload["chatId"] == num(2)) LocalContract.fields("messages" to Value.Array(listOf(
+            49 -> if (mediaFlow && payload["chatId"] == num(1)) LocalContract.fields("messages" to Value.Array(listOf(
+                msg(10, "Фотографии с прогулки", 8, 1, "attaches" to Value.Array(listOf(fixturePhoto(1), fixturePhoto(2)))),
+                msg(11, "", 7, 1, "attaches" to Value.Array(listOf(LocalContract.fields(
+                    "_type" to Value.Text("VIDEO"), "videoId" to num(1), "width" to num(480), "height" to num(240),
+                    "duration" to num(3))))),
+                msg(12, "Сохранишь себе?", 8)
+            ))) else if (selectionPhoto && payload["chatId"] == num(2)) LocalContract.fields("messages" to Value.Array(listOf(
                 msg(90, photoSelectionAnchor, 7, 2),
                 msg(91, "", 8, 2, "attaches" to Value.Array(listOf(LocalContract.fields(
                     "_type" to Value.Text("PHOTO"), "photoId" to num(1), "width" to num(200), "height" to num(100),
@@ -1073,7 +1244,7 @@ private class ActionsWire : WireTransport {
         }
         val response = PacketCodec.encode(packet.copy(command = 1, body = body))
         when {
-            deferGroupHistory && packet.opcode == 49 && payload["chatId"] == num(3) -> delayedHistory = response
+            deferGroupHistory && packet.opcode == 49 && payload["chatId"] == num(if (mediaFlow) 1 else 3) -> delayedHistory = response
             deferReactionRemoval && packet.opcode == 179 -> delayedReactionRemoval = response
             else -> listener.binary(response)
         }

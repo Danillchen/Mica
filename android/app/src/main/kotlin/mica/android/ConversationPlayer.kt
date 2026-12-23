@@ -2,7 +2,7 @@ package mica.android
 
 import android.content.*
 import android.media.*
-import android.view.SurfaceHolder
+import android.view.Surface
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import mica.network.ChatAttachment
@@ -22,7 +22,10 @@ internal fun ChatAttachment.durationMs(): Int = when (this) {
 internal class ConversationPlayer(
     private val context: Context, private val scope: CoroutineScope,
     private val chat: Chat, private val catalog: MessageCatalog,
-    private val createPlayer: () -> MediaPlayer = { MediaPlayer() }
+    private val createPlayer: () -> MediaPlayer = { MediaPlayer() },
+    private val prepareSource: suspend (
+        PlaybackSource, MediaPlayer, Boolean, suspend () -> String, (Int) -> Unit
+    ) -> Unit = PlaybackSource::prepare
 ) {
     var key by mutableStateOf<String?>(null)
         private set
@@ -46,7 +49,7 @@ internal class ConversationPlayer(
     private var work: Job? = null
     private var tick: Job? = null
     @Volatile private var serial = 0
-    private var surface: SurfaceHolder? = null
+    private var surface: Surface? = null
     private var pendingStart: PendingMediaAutoplay? = null
     private var message = ""
     private var attachment: ChatAttachment? = null
@@ -59,21 +62,21 @@ internal class ConversationPlayer(
             if (change < 0) pause()
         }.build()
 
-    fun bind(holder: SurfaceHolder) {
+    fun bind(output: Surface) {
         if (video == null) return
-        surface = holder
+        surface = output
         val player = active ?: return
         try {
-            player.setDisplay(holder)
+            player.setSurface(output)
             startPending()
         } catch (_: IllegalStateException) { failed() }
     }
 
-    fun unbind(holder: SurfaceHolder) {
-        if (surface !== holder) return
+    fun unbind(output: Surface) {
+        if (surface !== output) return
         surface = null
         pause()
-        runCatching { active?.setDisplay(null) }
+        runCatching { active?.setSurface(null) }
     }
 
     fun reconcile(messages: List<ConversationMessage>) {
@@ -127,7 +130,7 @@ internal class ConversationPlayer(
             var owned = false
             try {
                 next.setAudioAttributes(attributes)
-                media.prepare(next, item is ChatAttachment.Audio, {
+                prepareSource(media, next, item is ChatAttachment.Audio, {
                     catalog.mediaUrl(chat, messageId, item)
                 }) { n -> if (serial == attempt) percent = n }
                 ensureActive()
@@ -137,7 +140,7 @@ internal class ConversationPlayer(
                 owned = true
                 loading = false
                 duration = next.duration.coerceAtLeast(1)
-                if (video != null) surface?.let(next::setDisplay)
+                if (video != null) surface?.let(next::setSurface)
                 next.setOnCompletionListener {
                     if (active === it) {
                         pause()

@@ -2,12 +2,13 @@ package mica.android
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.Build
 import android.util.LruCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.Inet6Address
@@ -29,7 +30,7 @@ internal object AttachmentImageLoader {
     private const val MAX_SOURCE_PIXELS =
         100_000_000L
 
-    private val permits = Semaphore(2)
+    private val transfers = ImageTransfers(2)
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     private val cacheLock = Any()
     private val completedOriginals = CompletedPhotoOriginals()
@@ -78,8 +79,8 @@ internal object AttachmentImageLoader {
 
         val generation = epoch.get()
         val originalToken = if (retainOriginal) completedOriginals.begin() else null
-        return permits.withPermit {
-
+        return transfers.withPermit(url) {
+            if (generation != epoch.get()) return@withPermit null
             cached(url)?.let {
                 return@withPermit it
             }
@@ -316,9 +317,29 @@ internal object AttachmentImageLoader {
         }
     }
 
-    private fun decode(
-        bytes: ByteArray
-    ): Bitmap? {
+    /** Reuse already validated original bytes when available. Never re-encode a thumbnail as the original. */
+    suspend fun exportPhoto(url: String): PhotoExport? {
+        val generation = epoch.get()
+        return transfers.withPermit(url) {
+            if (generation != epoch.get()) return@withPermit null
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    val bytes = completedOriginal(url) ?: download(url) ?: return@runInterruptible null
+                    val bounds = imageBounds(bytes) ?: return@runInterruptible null
+                    if (generation != epoch.get()) return@runInterruptible null
+                    PhotoExport.fromImage(bytes, bounds.outMimeType?.lowercase())
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+        }
+    }
+
+    private fun imageBounds(bytes: ByteArray): BitmapFactory.Options? {
 
         val bounds =
             BitmapFactory.Options().apply {
@@ -349,6 +370,13 @@ internal object AttachmentImageLoader {
                 !in allowedMimeTypes
         ) return null
 
+        return bounds
+    }
+
+    private fun decode(bytes: ByteArray): Bitmap? {
+        val bounds = imageBounds(bytes) ?: return null
+        val width = bounds.outWidth
+        val height = bounds.outHeight
         var sampleSize = 1
 
         while (
@@ -367,11 +395,22 @@ internal object AttachmentImageLoader {
                     Bitmap.Config.ARGB_8888
             }
 
-        return BitmapFactory.decodeByteArray(
-            bytes,
-            0,
-            bytes.size,
-            options
-        )
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        val orientation = PhotoOrientation.forPreview(bounds.outMimeType, Build.VERSION.SDK_INT) {
+            bytes.inputStream().use {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            }
+        }
+        return bitmap.orientDecodedPhoto(orientation)
     }
+}
+
+/** Only use on a fresh decode, before the bitmap is published to the cache or UI. */
+internal fun Bitmap.orientDecodedPhoto(orientation: PhotoOrientation): Bitmap {
+    if (orientation.rotation == 0 && !orientation.reflectX) return this
+    val matrix = Matrix().apply {
+        setRotate(orientation.rotation.toFloat())
+        if (orientation.reflectX) postScale(-1f, 1f)
+    }
+    return Bitmap.createBitmap(this, 0, 0, width, height, matrix, true).also { if (it !== this) recycle() }
 }

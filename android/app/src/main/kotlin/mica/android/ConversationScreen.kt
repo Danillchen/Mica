@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.layout.*
@@ -145,7 +146,10 @@ internal fun ConversationScreen(
     val galleryOpening = attachmentGallery.stateFor(state.chat.id).takeIf { screenActive }
     val sheetOpen = galleryOpening != null
     var textSelection by remember(state.chat.id) { mutableStateOf<String?>(null) }
-    var menuId by remember(state.chat.id) { mutableStateOf<String?>(null) }
+    var menuAnchor by remember(state.chat.id, deliveryAccountId, deliveryConversationInstance) {
+        mutableStateOf<MessageMenuAnchor?>(null)
+    }
+    val menuId = menuAnchor?.id
     var selectedIds by remember(state.chat.id) { mutableStateOf(emptySet<String>()) }
     var pendingForward by remember(state.chat.id) { mutableStateOf<ForwardMessagePrompt?>(null) }
     val displayedForwardSource = ForwardSourceScope(state.chat.id, deliveryConversationInstance, deliveryAccountId)
@@ -291,33 +295,41 @@ internal fun ConversationScreen(
     }
     var photoSlot by photoSlotState
     val photoActionsEnabled = screenActive && selected.isEmpty()
-    fun resolvePhotoViewer(viewer: ConversationPhotoViewerOpen): ConversationPhotoViewerResolution<ChatAttachment.Photo> =
-        viewer.resolve(
-            currentScope = photoScope, interactive = photoActionsEnabled, ready = timelineReady,
-            waitingForHistory = state.status == ConversationStatus.Loading || (timelineReady && state.refreshing),
-            rows = canonicalPresentation, archivedIds = archivedForChat.keys,
-            messageId = ConversationMessage::id, removed = ConversationMessage::removed,
-            photosOf = { message ->
-                if (message.extras.sticker != null || message.extras.poll != null) emptyList()
-                else conversationPhotoViewerPhotos(message.partial, message.attachments.filterIsInstance<ChatAttachment.Photo>())
-            }, photoId = ChatAttachment.Photo::id
+    // Local callable references compare equal across recompositions, even when the captured rows
+    // have changed. Keep the actual inputs live, including photos arriving after the chat opened.
+    val photoHistory = remember(photoScope, photoActionsEnabled, state.status, state.refreshing,
+        canonicalPresentation, archivedForChat) {
+        ConversationPhotoHistory(
+            scope = photoScope, interactive = photoActionsEnabled, ready = timelineReady,
+            waiting = state.status == ConversationStatus.Loading || (timelineReady && state.refreshing),
+            rows = canonicalPresentation, archivedIds = archivedForChat.keys
         )
-    val latestPhotoResolver by rememberUpdatedState(::resolvePhotoViewer)
-    fun openPhoto(album: PhotoAlbumIdentity, index: Int) {
-        val next = photoSlot.opening(photoScope, album, index)
-        val viewer = next.open ?: return
-        if (next !== photoSlot && latestPhotoResolver(viewer) is ConversationPhotoViewerResolution.Show) photoSlot = next
+    }
+    val latestPhotoHistory by rememberUpdatedState(photoHistory)
+    val openPhoto: (PhotoAlbumIdentity, Int) -> Unit = remember(photoScope, photoSlotState) {
+        { album, index ->
+            val next = photoSlot.opening(photoScope, album, index)
+            val viewer = next.open
+            if (next !== photoSlot && viewer != null &&
+                latestPhotoHistory.resolve(viewer) is ConversationPhotoViewerResolution.Show
+            ) photoSlot = next
+        }
     }
     val requestedPhoto = photoSlot.open
-    val photoResolution = remember(requestedPhoto, photoScope, photoActionsEnabled, state.status, state.refreshing,
-        canonicalPresentation, archivedForChat) { requestedPhoto?.let(::resolvePhotoViewer) }
+    val photoSave = rememberPhotoSave(photoScope, photoHistory, requestedPhoto)
+    val photoResolution = remember(requestedPhoto, photoHistory) {
+        requestedPhoto?.let { photoHistory.resolve(it) }
+    }
     requestedPhoto?.let { viewer ->
         when (val resolution = photoResolution) {
             ConversationPhotoViewerResolution.Dismiss -> SideEffect { photoSlot = photoSlot.close(viewer) }
             ConversationPhotoViewerResolution.Wait, null -> Unit
             is ConversationPhotoViewerResolution.Show -> key(viewer.scope, viewer.album, viewer.opening) {
                 PhotoViewer(resolution.photos, initialIndex = viewer.initialIndex, album = viewer.album,
-                    opening = viewer.opening, onDismiss = { photoSlot = photoSlot.close(viewer) })
+                    opening = viewer.opening, saving = photoSave.pending != null,
+                    onSave = { item -> photoSave.start(viewer.album.messageId, item, viewer) },
+                    onCancelSave = photoSave::cancel,
+                    onDismiss = { photoSlot = photoSlot.close(viewer) })
             }
         }
     }
@@ -340,8 +352,13 @@ internal fun ConversationScreen(
         dismissDelete(requestedDelete)
     }
     val selectedRights = remember(state.chat, selected) { selected.map { messageActionRights(state.chat, it) } }
-    val menuMessage = remember(canonicalPresentation, menuId) {
-        menuId?.let { id -> canonicalPresentation.firstOrNull { it.id == id && !it.removed } }
+    val activeAnchor = menuAnchor
+    val menuMessage = remember(canonicalPresentation, menuId, screenActive, timelineReady) {
+        if (screenActive && timelineReady && menuId != null)
+            canonicalPresentation.singleOrNull { it.id == menuId && !it.removed } else null
+    }
+    if (activeAnchor != null && menuMessage == null) SideEffect {
+        if (menuAnchor === activeAnchor) { menuAnchor = null; menuField = null }
     }
     val transfers = remember(fileTransfers, state.chat.id) {
         fileTransfers.entries.asSequence().filter { it.key.chatId == state.chat.id }
@@ -349,11 +366,11 @@ internal fun ConversationScreen(
     }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val hasActions = textSelection != null || menuMessage != null || details != null || directStickerPicker != null ||
+    val hasActions = textSelection != null || details != null || directStickerPicker != null ||
         deleting.isNotEmpty() || visiblePin != null
     fun clearActions() {
         textSelection = null
-        menuId = null
+        menuAnchor = null
         details = null
         pendingPin = null
         menuField = null
@@ -365,18 +382,18 @@ internal fun ConversationScreen(
         photoSlot.open?.let { viewer ->
             photoSlot = photoSlot.close(viewer)
             // A pending, hidden restore must not consume Back on the underlying conversation.
-            if (latestPhotoResolver(viewer) is ConversationPhotoViewerResolution.Show) return
+            if (latestPhotoHistory.resolve(viewer) is ConversationPhotoViewerResolution.Show) return
         }
         if (deleting.isEmpty()) pendingDelete = null
         when {
             sheetOpen -> attachmentGallery.close(state.chat.id)
-            hasActions || tools -> clearActions()
+            hasActions || tools || menuAnchor != null -> clearActions()
             selected.isNotEmpty() -> selectedIds = emptySet()
             state.editing != null || state.reply != null -> onCancelMode()
             else -> onBack()
         }
     }
-    BackHandler(onBack = ::back)
+    BackHandler { back() }
     LaunchedEffect(screenActive) {
         if (!screenActive) {
             attachmentGallery.close(state.chat.id)
@@ -480,7 +497,7 @@ internal fun ConversationScreen(
                 onDraftChange = onUpdatePollDraft,
                 canPublish = canPublish, submission = pollSubmission, send = onPoll,
                 reviewHistory = { keyboard?.hide(); pollEditor = false },
-                close = ::discardPollDraft
+                close = { discardPollDraft() }
             )
         }
     }
@@ -489,7 +506,7 @@ internal fun ConversationScreen(
         if (localQuery != null) {
             key(state.chat.id, "local-message-search") {
                 MessageLookup(
-                    lookupState, catalog, delayed = false, pinnedId = null, jump = ::jumpToMessage,
+                    lookupState, catalog, delayed = false, pinnedId = null, jump = { jumpToMessage(it) },
                     close = { localSearch = LocalMessageSearch.Closed }, localQuery = localQuery,
                     onLocalQueryChange = { localSearch = localSearch.withQuery(it) }, hiddenMessageIds = archivedForChat.keys
                 )
@@ -497,7 +514,7 @@ internal fun ConversationScreen(
         } else auxiliaryLookup?.takeUnless { it in archivedForChat }?.let { pane ->
             key(state.chat.id, pane) {
                 MessageLookup(lookupState, catalog, pane == "delayed", pane.takeUnless { it == "delayed" },
-                    ::jumpToMessage, { auxiliaryLookup = null }, hiddenMessageIds = archivedForChat.keys)
+                    { jumpToMessage(it) }, { auxiliaryLookup = null }, hiddenMessageIds = archivedForChat.keys)
             }
         }
     }
@@ -544,7 +561,7 @@ internal fun ConversationScreen(
             }
             ForwardDestinationScreen(destinationChats, notice = notice, pending = pending,
                 canConfirm = sourceAvailable && !pending && prompt.source.canConfirm(forwardScope, connected),
-                onDismiss = ::closeCurrentForward) { destinationId ->
+                onDismiss = { closeCurrentForward() }) { destinationId ->
                 val current = currentSelection(prompt.messageIds).completeActionTargets(prompt.messageIds)
                 if (pendingForward === prompt && current != null &&
                     submission?.attempt?.phase?.blocksConfirmation != true &&
@@ -720,7 +737,7 @@ internal fun ConversationScreen(
                         openDelete(selected.map(ConversationMessage::id))
                     }
                 } else {
-                    IconControl(Symbol.Back, "Назад", onClick = ::back)
+                    IconControl(Symbol.Back, "Назад") { back() }
                     ChatBadge(state.chat, 34.dp)
                     Spacer(Modifier.width(Metrics.inset))
                     Column(Modifier.weight(1f)) {
@@ -860,7 +877,7 @@ internal fun ConversationScreen(
                                     val below = remember(next, message, group, zone) { sameMessageRun(message, next, group, zone) }
                                     val reactionPending = screenActive && message.id in pendingReactionIds
                                     Column(Modifier.fillMaxWidth()) {
-                                        if (firstOfDay && day != null) ConversationDateSeparator(day, calendar)
+                                        if (firstOfDay) ConversationDateSeparator(day, calendar)
                                         else if (!above && previous != null) Spacer(Modifier.height(6.dp))
                                         ConversationBubble(
                                             message = message, chat = state.chat, catalog = catalog, player = player,
@@ -889,9 +906,12 @@ internal fun ConversationScreen(
                                             ) == true,
                                             selectionMode = selected.isNotEmpty(),
                                             attachmentActionsEnabled = screenActive && selected.isEmpty(),
-                                            onOpenPhoto = ::openPhoto,
+                                            onOpenPhoto = openPhoto,
+                                            cancelPhotoSave = photoSave.pending?.takeIf {
+                                                it.viewer == null && it.messageId == message.id
+                                            }?.let { { photoSave.cancel() } },
                                             onSelect = { toggleSelected(message.id) },
-                                            onMenu = if (screenActive && !message.removed) {{
+                                            onMenu = if (screenActive && !message.removed) {{ anchor ->
                                                 val show = menuId != message.id
                                                 // Opening the menu can finish the IME session and dispose the field.
                                                 val beforeMenu = if (show && message.extras.sticker?.setId != null) input.value else null
@@ -900,7 +920,7 @@ internal fun ConversationScreen(
                                                 clearActions()
                                                 if (show) {
                                                     menuField = beforeMenu
-                                                    menuId = message.id
+                                                    menuAnchor = anchor
                                                 }
                                             }} else null,
                                             onSwipeReply = if (screenActive && selected.isEmpty() &&
@@ -987,15 +1007,17 @@ internal fun ConversationScreen(
                 }
             }
 
-            menuMessage?.let { message ->
+            if (activeAnchor != null) menuMessage?.let { message ->
                 val rights = messageActionRights(state.chat, message)
                 val fieldAtMenuOpen = menuField
                 val favorite = remember(destinationChats, state.chat.isSelf) {
                     if (state.chat.isSelf) null else destinationChats.singleOrNull { it.isSelf && it.canWriteMessages() }
                 }
                 val messageIsPinned = pinId == message.id
+                val exportPhoto = (activeAnchor.pressedPhoto ?: message.attachments.filterIsInstance<ChatAttachment.Photo>()
+                    .singleOrNull())?.takeIf { photoSave.pending == null && photoHistory.canExport(message.id, it) }
                 MessageContextMenu(
-                    rights, reactions = message.extras.reactions,
+                    activeAnchor, rights, reactions = message.extras.reactions,
                     reactionPending = screenActive && message.id in pendingReactionIds,
                     onReact = if (canReact) { emoji -> onReact(message.id, emoji) } else null,
                     onDetails = { details = message },
@@ -1007,13 +1029,16 @@ internal fun ConversationScreen(
                     onPack = message.extras.sticker?.setId?.let { id ->
                         { directStickerPicker = DirectStickerPicker(id, fieldAtMenuOpen) }
                     },
-                    onDismiss = { menuId = null; menuField = null }, onReply = { onReply(message) },
+                    onDismiss = {
+                        if (menuAnchor === activeAnchor) { menuAnchor = null; menuField = null }
+                    }, onReply = { onReply(message) },
                     onCopy = { copyMessages(listOf(message)) }, onForward = { openForward(setOf(message.id)) },
                     onEdit = { onEdit(message) }, onDelete = { openDelete(listOf(message.id)) },
                     onSelect = { toggleSelected(message.id) },
                     onSave = favorite?.takeIf { rights.forward && connection == Connection.Ready }?.let { saved ->
                         { forwardScope?.let { onForwardMessages(it, setOf(message.id), saved.id, true) } }
                     },
+                    onExportPhoto = exportPhoto?.let { item -> { photoSave.start(message.id, item) } },
                     onShare = message.text?.takeIf { rights.copy }?.let { body ->
                         { shareMessageText(context, body) }
                     },
@@ -1308,8 +1333,9 @@ private fun ConversationBubble(
     selectionMode: Boolean,
     attachmentActionsEnabled: Boolean,
     onOpenPhoto: (PhotoAlbumIdentity, Int) -> Unit,
+    cancelPhotoSave: (() -> Unit)?,
     onSelect: () -> Unit,
-    onMenu: (() -> Unit)?,
+    onMenu: ((MessageMenuAnchor) -> Unit)?,
     onSwipeReply: (() -> Unit)?,
     onQuote: (() -> Unit)?,
     fileTransfers: Map<String, ChatsViewModel.FileTransfer> = emptyMap(),
@@ -1325,7 +1351,7 @@ private fun ConversationBubble(
     val voice = message.attachments.singleOrNull() as? ChatAttachment.Audio
     val voiceOnly = voice != null && message.text.isNullOrBlank() && !message.removed &&
         message.extras.reactions.counts.isEmpty() && !message.edited
-    val bubbleWidth = if (voiceOnly && voice != null)
+    val bubbleWidth = if (voiceOnly)
         minOf(maxBubble, (208 + (voice.durationMs() / 1000).coerceAtMost(24) * 4).dp) else maxBubble
     val plainSticker = message.extras.sticker != null && message.text.isNullOrBlank() && message.link == null
     val normalTint = if (plainSticker && message.extras.sticker?.url != null) Color.Transparent
@@ -1383,11 +1409,15 @@ private fun ConversationBubble(
                 change.consume()
             }
         }
+        val anchor = remember(message.id, outgoing) { MessageMenuAnchor(message.id, outgoing) }
+        val openMenu: (() -> Unit)? = onMenu?.let { show ->
+            { if (anchor.target(null)) show(anchor) }
+        }
         val actions = when {
             selectionMode -> Modifier
-            onMenu != null -> Modifier.combinedClickable(
+            openMenu != null -> Modifier.onGloballyPositioned { anchor.placed(it, selected) }.combinedClickable(
                 interactionSource = null, indication = null,
-                onClick = onMenu, onLongClickLabel = "Действия с сообщением", onLongClick = onMenu,
+                onClick = openMenu, onLongClickLabel = "Действия с сообщением", onLongClick = openMenu,
                 onDoubleClick = onReact?.takeUnless { reactionPending }?.let { react -> { react("👍") } }
             )
             else -> Modifier
@@ -1455,8 +1485,12 @@ private fun ConversationBubble(
                         attachments = message.attachments,
                         fileTransfers = fileTransfers,
                         onFileAction = onFileAction,
-                        onOpenPhoto = onOpenPhoto
+                        onMenu = openMenu, onOpenPhoto = onOpenPhoto,
+                        onPhotoMenu = onMenu?.let { show -> { photo -> if (anchor.target(photo)) show(anchor) } }
                     )
+                    if (cancelPhotoSave != null) {
+                        CancelPhotoSave(cancelPhotoSave, Modifier.align(Alignment.TopEnd).padding(Metrics.small))
+                    }
                     if (voiceOnly) MessageStamp(message, zone, Modifier.align(Alignment.BottomEnd))
                 }
 

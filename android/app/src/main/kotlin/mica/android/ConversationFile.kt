@@ -449,7 +449,7 @@ private fun FileActionIcon(
     }
 }
 
-private fun findMicaActivity(
+internal fun findMicaActivity(
     context: Context
 ): MainActivity? {
 
