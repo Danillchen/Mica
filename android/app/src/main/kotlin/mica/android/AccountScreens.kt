@@ -28,6 +28,7 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun SettingsScreen(
+    screen: ChatScreen, passwordSetup: () -> PasswordSetup?,
     ghost: Boolean,
     setGhost: (Boolean) -> Boolean,
     showDeletedMessages: Boolean,
@@ -41,6 +42,11 @@ internal fun SettingsScreen(
     reset: () -> Unit,
     back: () -> Unit
 ) {
+    var setupOpen by remember(screen.localAccountId, screen.sessionEpoch) { mutableStateOf(false) }
+    if (setupOpen) {
+        PasswordSetupScreen(screen, passwordSetup) { setupOpen = false }
+        return
+    }
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     var cacheSize by remember { mutableStateOf<String?>(null) }
@@ -58,6 +64,11 @@ internal fun SettingsScreen(
     DividerLine()
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Metrics.edge),
         verticalArrangement = Arrangement.spacedBy(Metrics.inset)) {
+        BasicText("Безопасность", style = Type.metadata)
+        MenuRow("Пароль для входа", { setupOpen = true }, icon = Symbol.Arrow)
+        BasicText(if (screen.passwordEnabled) "Пароль включён" else "Дополнительная защита аккаунта MAX после SMS.",
+            style = Type.secondary)
+        DividerLine()
         BasicText("Конфиденциальность", style = Type.metadata)
         Control("Отчёты о прочтении", {
             if (!setGhost(!ghost)) notice = "Настройку не удалось сохранить."
@@ -228,7 +239,7 @@ private fun ResetConfirmation(reset: () -> Unit, cancel: () -> Unit) {
 }
 
 @Composable
-private fun ActionButton(label: String, enabled: Boolean, action: () -> Unit) {
+internal fun ActionButton(label: String, enabled: Boolean, action: () -> Unit) {
     Control(label, action, Modifier.fillMaxWidth(), enabled = enabled, framed = true) {
         Row(Modifier.fillMaxWidth().padding(horizontal = Metrics.inset), verticalAlignment = Alignment.CenterVertically) {
             val tint = if (enabled) Palette.ink else Palette.muted
@@ -275,7 +286,7 @@ internal fun AuthorizationScreen(
                 BasicText(prompt, style = Type.title.copy(fontSize = 18.sp, lineHeight = 26.sp))
                 BasicText(when (form) {
                     AuthForm.Phone -> "Введите номер с кодом страны для входа в MAX."
-                    AuthForm.Code -> "Введите одноразовый код, полученный от MAX."
+                    AuthForm.Code -> "Введите одноразовый код MAX. Если пароль не установлен, достаточно кода. Пароль можно добавить в настройках после входа."
                     AuthForm.Password -> "Введите постоянный пароль вашего аккаунта."
                 }, style = Type.secondary)
                 BasicTextField(

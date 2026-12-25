@@ -33,6 +33,8 @@ internal enum class PhoneResult { AUTHORIZED, CANCELLED, INVALID_INPUT, INVALID_
 /** One attempt. No resend, profile sync, or persistence. Exceptions never include server payloads. */
 internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) {
     fun login(read: (PhoneInput) -> CharArray?, notice: (String) -> Unit = {}): PhoneResult {
+        sessionToken = null
+        passwordVerified = false
         val number = read(PhoneInput.NUMBER) ?: return PhoneResult.CANCELLED
         val start = try {
             if (number.size !in 8..16 || number.first() != '+' || number.drop(1).any { it !in '0'..'9' }) {
@@ -61,8 +63,12 @@ internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) 
         }
         val body = verified.body as? Value.Object ?: return PhoneResult.MALFORMED
         rejection(verified, body)?.let { return it }
-        val challenge = body.fields["passwordChallenge"] as? Value.Object
-        if (challenge != null) {
+        // An optional challenge can be null or an empty object for a direct SMS login.
+        // Never skip an actual challenge or infer permission from a registration ticket.
+        val supplied = body.fields["passwordChallenge"]
+        val challenge = supplied as? Value.Object
+        if (supplied != null && supplied != Value.Nil && challenge == null) return PhoneResult.MALFORMED
+        if (challenge != null && challenge.fields.isNotEmpty()) {
             val track = challenge.text("trackId") ?: return PhoneResult.MALFORMED
             notice("Additional password required.")
             val password = read(PhoneInput.PASSWORD) ?: return PhoneResult.CANCELLED
@@ -78,10 +84,13 @@ internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) 
             rejection(complete, finalBody)?.let {
                 return if (it == PhoneResult.DENIED) PhoneResult.ADDITIONAL_FACTOR_FAILED else it
             }
-            return result(finalBody)
+            return result(finalBody).also { passwordVerified = it == PhoneResult.AUTHORIZED }
         }
         return result(body)
     }
+
+    var passwordVerified: Boolean = false
+        private set
 
     var sessionToken: String? = null
         private set
@@ -100,7 +109,7 @@ internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) 
 
     private fun rejection(packet: Packet, body: Value.Object): PhoneResult? {
         val error = body.fields["error"]
-        if (packet.command == 1 && error == null) return null
+        if (packet.command == 1 && (error == null || error == Value.Nil)) return null
         // Exact categories only. An unknown rejection must not be called an App-ID failure.
         val code = (error as? Value.Text)?.value ?: (error as? Value.Object)?.text("code")
         return when (code) {
@@ -112,5 +121,5 @@ internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) 
     }
 
     private fun Value.Object.text(key: String): String? =
-        (fields[key] as? Value.Text)?.value?.takeIf(String::isNotEmpty)
+        (fields[key] as? Value.Text)?.value?.takeIf(String::isNotBlank)
 }

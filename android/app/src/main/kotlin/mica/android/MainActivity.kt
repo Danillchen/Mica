@@ -705,7 +705,8 @@ class MainActivity : ComponentActivity() {
                                 onCheckUpdate = appUpdates::check,
                                 onDownloadUpdate = appUpdates::download,
                                 onCancelUpdate = appUpdates::cancelDownload,
-                                onInstallUpdate = ::openAppUpdate
+                                onInstallUpdate = ::openAppUpdate,
+                                passwordSetup = { model.passwordSetup(screen) }
                             )
                         }
                     }

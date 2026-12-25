@@ -72,7 +72,8 @@ internal data class ChatScreen(
     val hasSnapshot: Boolean = false,
     val sessionEpoch: Long = 0L,
     val retryable: Boolean = false,
-    val localAccountId: String? = null
+    val localAccountId: String? = null,
+    val passwordEnabled: Boolean = false
 )
 
 internal interface SessionVault {
@@ -108,6 +109,29 @@ internal class ChatRepository(
     private val waiting = AtomicReference<Prompt?>()
     @Volatile private var network: Network? = null
     @Volatile private var ownUserId: java.math.BigInteger? = null
+
+    private var enrollment: PasswordSetup? = null
+    val passwordInProgress get() = enrollment?.inProgress == true
+
+    fun passwordSetup(screen: ChatScreen): PasswordSetup? {
+        val active = network ?: return null
+        fun current(): Boolean {
+            val now = stateFlow.value
+            return network === active && active.state == ConnectionState.OPEN && now.connection == Connection.Ready &&
+                now.localAccountId != null && now.localAccountId == screen.localAccountId &&
+                now.sessionEpoch == screen.sessionEpoch && !now.passwordEnabled
+        }
+        if (!current() || passwordInProgress) return null
+        enrollment?.close()
+        return PasswordSetup(::current, {
+            stateFlow.update { if (current()) it.copy(passwordEnabled = true) else it }
+        }) { opcode, body ->
+            runInterruptible(Dispatchers.IO) {
+                check(current())
+                active.request(opcode, body, 15_000).get(16, TimeUnit.SECONDS)
+            }
+        }.also { enrollment = it }
+    }
 
     private val fileResolveLock = Mutex()
 
@@ -1250,6 +1274,7 @@ internal class ChatRepository(
     suspend fun run(retry: Boolean = false): ConnectionAttempt = owner.withLock {
         var resetAvailable = stateFlow.value.resetAvailable
         var readySince: Long? = null
+        var authStage: String? = null
         connectionState(if (retry || stateFlow.value.hasSnapshot) Connection.Reconnecting else Connection.Connecting)
         try {
             runInterruptible(Dispatchers.IO) {
@@ -1271,7 +1296,8 @@ internal class ChatRepository(
                             115 -> "AUTH 2FA"
                             else -> "AUTH"
                         }
-                        NetDiagnostics.write("$stage START")
+                        authStage = stage
+                    NetDiagnostics.write("$stage START")
                         val reply = active.request(request.opcode, request.body, 10000).get(11, TimeUnit.SECONDS)
                         serverCode = NetDiagnostics.reply(stage, reply)
                         reply
@@ -1290,10 +1316,11 @@ internal class ChatRepository(
                         stateFlow.value = ChatScreen(Connection.Offline, error = authorizationError(result, serverCode))
                         return@runInterruptible
                     }
+                    authStage = null
                     val token = checkNotNull(flow.sessionToken).encodeToByteArray()
                     try { store.save(token) } finally { token.fill(0) }
                     resetAvailable = true
-                    restore(store, checkNotNull(network), checkNotNull(flow.sessionToken))
+                    restore(store, checkNotNull(network), checkNotNull(flow.sessionToken), flow.passwordVerified)
                 } else {
                     try {
                         val active = open(if (retry) Connection.Reconnecting else Connection.Restoring)
@@ -1435,7 +1462,11 @@ internal class ChatRepository(
                 NetworkProblem.WEBSOCKET, NetworkProblem.CLOSED, NetworkProblem.TIMEOUT) || isRequestTimeout(error)
             val recoverable = resetAvailable && transient
             connectionState(if (recoverable) Connection.Reconnecting else Connection.Failed,
-                connectionError(error, problem), resetAvailable || error is SessionStorageException, retryable = recoverable)
+                when (authStage) {
+                    "AUTH SMS" -> "Связь прервалась на этапе подтверждения кода. " + connectionError(error, problem)
+                    "AUTH 2FA" -> "Не удалось завершить проверку пароля. " + connectionError(error, problem)
+                    else -> connectionError(error, problem)
+                }, resetAvailable || error is SessionStorageException, retryable = recoverable)
         } catch (_: LinkageError) {
             connectionState(Connection.Failed, "Сетевой модуль недоступен.", resetAvailable)
         } finally {
@@ -1501,7 +1532,7 @@ internal class ChatRepository(
         }
     }
 
-    private fun restore(store: SessionVault, active: Network, token: String) {
+    private fun restore(store: SessionVault, active: Network, token: String, usedPassword: Boolean = false) {
         connectionState(if (stateFlow.value.hasSnapshot) Connection.Reconnecting else Connection.Restoring, resetAvailable = true)
         NetDiagnostics.write("LOGIN START")
         var code: String? = null
@@ -1578,7 +1609,8 @@ internal class ChatRepository(
                 Connection.Ready,
                 chats,
                 resetAvailable = true, hasSnapshot = true, sessionEpoch = stateFlow.value.sessionEpoch + 1,
-                localAccountId = ownUserId?.toString()
+                localAccountId = ownUserId?.toString(),
+                passwordEnabled = usedPassword || hasMaxPassword(profile, contact)
             )
         }
     }
@@ -1598,6 +1630,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         )
     }
     val state = repository.state
+    fun passwordSetup(screen: ChatScreen) = repository.passwordSetup(screen)
 
     init {
         PrivacySettings.initialize(application)
@@ -3864,7 +3897,8 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
     fun stop() {
         backgroundPause?.cancel()
         backgroundPause = viewModelScope.launch {
-            delay(3_000)
+            // Keep the pending challenge alive while its owner reads an SMS or confirmation email.
+            delay(loginPauseMs(state.value.form, repository.passwordInProgress))
             cancelPendingRead()
             val active = work
             active?.cancelAndJoin()

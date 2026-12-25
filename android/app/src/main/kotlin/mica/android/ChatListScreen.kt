@@ -45,7 +45,8 @@ internal fun ChatListScreen(
     onCheckUpdate: () -> Unit,
     onDownloadUpdate: () -> Unit,
     onCancelUpdate: () -> Unit,
-    onInstallUpdate: () -> Unit
+    onInstallUpdate: () -> Unit,
+    passwordSetup: () -> PasswordSetup?
 ) {
     val context = LocalContext.current.applicationContext
     var query by rememberSaveable { mutableStateOf("") }
@@ -174,6 +175,7 @@ internal fun ChatListScreen(
     Column(Modifier.fillMaxSize().background(Palette.canvas).safeDrawingPadding()) {
         if (settings) {
             SettingsScreen(
+                screen = screen, passwordSetup = passwordSetup,
                 ghost = ghostMode,
                 setGhost = setGhost,
                 showDeletedMessages = showDeletedMessages,
