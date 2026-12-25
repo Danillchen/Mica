@@ -30,28 +30,61 @@ internal enum class PhoneInput { NUMBER, CODE, PASSWORD }
 internal enum class PhoneResult { AUTHORIZED, CANCELLED, INVALID_INPUT, INVALID_CODE, EXPIRED, DENIED,
     ACCESS_REQUIRED, REGISTRATION_REQUIRED, MALFORMED, ADDITIONAL_FACTOR_FAILED }
 
-/** One attempt. No resend, profile sync, or persistence. Exceptions never include server payloads. */
+internal class CodeChallenge(body: Value.Object) {
+    private fun Value.Object.timing(key: String) = (fields[key] as? Value.Integer)?.value
+        ?.takeIf { it.signum() >= 0 && it.bitLength() <= 31 }?.toLong()
+
+    // MAX reports the code request interval in milliseconds.
+    val delayMillis = maxOf(body.timing("resendAfter") ?: body.timing("requestMaxDuration") ?: 60_000L,
+        body.timing("retryAfter") ?: 0L)
+    val canResend = body.timing("requestCountLeft") != 0L
+    var resendRequested = false
+        private set
+
+    fun requestResend() {
+        if (canResend) resendRequested = true
+    }
+}
+
+/** Only an explicit user action can request another code. */
 internal class PhoneAuthorization(private val request: (AuthRequest) -> Packet) {
-    fun login(read: (PhoneInput) -> CharArray?, notice: (String) -> Unit = {}): PhoneResult {
+    fun login(read: (PhoneInput) -> CharArray?, notice: (String) -> Unit = {}): PhoneResult =
+        loginInteractive(read, { read(PhoneInput.CODE) }, notice)
+
+    fun loginInteractive(read: (PhoneInput) -> CharArray?, readCode: (CodeChallenge) -> CharArray?,
+                         notice: (String) -> Unit = {}): PhoneResult {
         sessionToken = null
         passwordVerified = false
         val number = read(PhoneInput.NUMBER) ?: return PhoneResult.CANCELLED
-        val start = try {
+        val phone = try {
             if (number.size !in 8..16 || number.first() != '+' || number.drop(1).any { it !in '0'..'9' }) {
                 return PhoneResult.INVALID_INPUT
             }
-            request(AuthRequest(17, LocalContract.fields(
-                "phone" to Value.Text(String(number)), "type" to Value.Text("START_AUTH"),
-                "language" to Value.Text("ru")
-            )))
+            Value.Text(String(number))
         } finally {
             number.fill('\u0000')
         }
-        val issued = start.body as? Value.Object ?: return PhoneResult.MALFORMED
-        rejection(start, issued)?.let { return it }
-        val temporary = issued.text("token") ?: return PhoneResult.MALFORMED
-        notice("Code requested. Use the delivery method indicated by MAX.")
-        val code = read(PhoneInput.CODE) ?: return PhoneResult.CANCELLED
+        var temporary: String? = null
+        val code: CharArray
+        while (true) {
+            val fields = mutableMapOf<String, Value>(
+                "phone" to phone, "language" to Value.Text("ru"),
+                "type" to Value.Text(if (temporary == null) "START_AUTH" else "RESEND")
+            )
+            temporary?.let { fields["token"] = Value.Text(it) }
+            val start = request(AuthRequest(17, Value.Object(fields)))
+            val issued = start.body as? Value.Object ?: return PhoneResult.MALFORMED
+            rejection(start, issued)?.let { return it }
+            temporary = issued.text("token") ?: return PhoneResult.MALFORMED
+            notice("Code requested. Use the delivery method indicated by MAX.")
+            val challenge = CodeChallenge(issued)
+            val entered = readCode(challenge)
+            if (!challenge.resendRequested) {
+                code = entered ?: return PhoneResult.CANCELLED
+                break
+            }
+            entered?.fill('\u0000')
+        }
         val verified = try {
             if (code.size !in 1..32 || code.any { it !in '0'..'9' }) return PhoneResult.INVALID_INPUT
             request(AuthRequest(18, LocalContract.fields(

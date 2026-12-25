@@ -39,6 +39,7 @@ internal class PlaybackSource(
             val connection = uri.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
             var handedOff = false
             try {
+                connection.setRequestProperty("User-Agent", MIMP_MEDIA_AGENT)
                 connection.instanceFollowRedirects = false
                 connection.useCaches = false
                 connection.connectTimeout = 9000
@@ -46,9 +47,6 @@ internal class PlaybackSource(
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 connection.setRequestProperty("Accept", "*/*")
                 if (!audio) {
-                    // The video CDN requires a media agent matching the DESKTOP session.
-                    connection.setRequestProperty("User-Agent",
-                        "OKMessages/" + MicaApplication.VERSION + " (DESKTOP; " + MicaApplication.NAME + "; 1280x720)")
                     connection.setRequestProperty("Range", "bytes=$start-")
                 }
                 val status = connection.responseCode

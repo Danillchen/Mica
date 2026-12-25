@@ -18,6 +18,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -250,11 +251,33 @@ internal fun ActionButton(label: String, enabled: Boolean, action: () -> Unit) {
 }
 
 @Composable
+private fun ResendCodeButton(due: Long, onClick: () -> Unit) {
+    fun remaining() = (due - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L)
+    var seconds by remember(due) { mutableStateOf((remaining() + 999) / 1000) }
+    LaunchedEffect(due) {
+        while (seconds > 0) {
+            kotlinx.coroutines.delay(remaining().coerceIn(1L, 1000L))
+            seconds = (remaining() + 999) / 1000
+        }
+    }
+    val ready = seconds == 0L
+    val label = if (ready) "Запросить код повторно" else "Повторный запрос через $seconds с"
+    Control(label, onClick, Modifier.size(Metrics.touch), enabled = ready, framed = true) {
+        if (ready) LineIcon(Symbol.Refresh)
+        else BasicText(seconds.toString(), style = Type.label.copy(color = Palette.muted), maxLines = 1)
+    }
+}
+
+@Composable
 internal fun AuthorizationScreen(
-    screen: ChatScreen, submit: (AuthForm, String) -> Unit, retry: () -> Unit, reset: () -> Unit
+    screen: ChatScreen, submit: (AuthForm, String) -> Unit, resendCode: () -> Unit, retry: () -> Unit, reset: () -> Unit
 ) {
     val form = screen.form
-    var value by remember(form) { mutableStateOf("") }
+    var input by remember(form, screen.resendAt) {
+        val initial = if (form == AuthForm.Phone) "+7" else ""
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    val value = input.text
     var focused by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     var confirm by rememberSaveable { mutableStateOf(false) }
@@ -277,20 +300,30 @@ internal fun AuthorizationScreen(
                     AuthForm.Code -> "Код подтверждения"
                     AuthForm.Password -> "Пароль двухфакторной защиты"
                 }
+                val canSend = if (form == AuthForm.Phone) {
+                    value.startsWith("+") && value.length in 8..16 &&
+                        value.drop(1).all { it in '0'..'9' } && (!value.startsWith("+7") || value.length == 12)
+                } else value.isNotBlank()
                 fun send() {
-                    if (value.isBlank()) return
+                    if (!canSend) return
                     focusManager.clearFocus()
                     submit(form, if (form == AuthForm.Password) value else value.trim())
-                    value = ""
+                    input = TextFieldValue()
                 }
                 BasicText(prompt, style = Type.title.copy(fontSize = 18.sp, lineHeight = 26.sp))
                 BasicText(when (form) {
                     AuthForm.Phone -> "Введите номер с кодом страны для входа в MAX."
-                    AuthForm.Code -> "Введите одноразовый код MAX. Если пароль не установлен, достаточно кода. Пароль можно добавить в настройках после входа."
+                    AuthForm.Code -> "Введите одноразовый код. Если СМС нет, проверьте сообщения в MAX на другом устройстве."
                     AuthForm.Password -> "Введите постоянный пароль вашего аккаунта."
                 }, style = Type.secondary)
                 BasicTextField(
-                    value, { value = it.take(if (form == AuthForm.Password) 256 else 32) },
+                    input, { next ->
+                        val limit = if (form == AuthForm.Password) 256 else 32
+                        if (form == AuthForm.Phone && value == "+7" && next.text.startsWith("+7+")) {
+                            val pasted = next.text.drop(2).take(limit)
+                            input = TextFieldValue(pasted, TextRange(pasted.length))
+                        } else input = next.copy(text = next.text.take(limit))
+                    },
                     singleLine = true, textStyle = Type.title,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).clip(Metrics.shape)
                         .background(Palette.control).border(Metrics.hairline, if (focused) Palette.muted else Palette.line, Metrics.shape)
@@ -306,14 +339,28 @@ internal fun AuthorizationScreen(
                     decorationBox = { field ->
                         Box(Modifier.fillMaxWidth().padding(Metrics.inset), contentAlignment = Alignment.CenterStart) {
                             if (value.isEmpty()) BasicText(when (form) {
-                                AuthForm.Phone -> "+7"
+                                AuthForm.Phone -> "Номер с кодом страны"
                                 AuthForm.Code -> "Код"
                                 AuthForm.Password -> "Пароль"
                             }, style = Type.label.copy(color = Palette.muted))
                             field()
                         }
                     })
-                ActionButton(if (form == AuthForm.Phone) "Получить код" else "Продолжить", value.isNotBlank(), ::send)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (form == AuthForm.Code && screen.resendAt != null) {
+                        ResendCodeButton(screen.resendAt) {
+                            focusManager.clearFocus()
+                            resendCode()
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        ActionButton(if (form == AuthForm.Phone) "Получить код" else "Продолжить", canSend) { send() }
+                    }
+                }
+                if (form == AuthForm.Code && screen.resendAt == null) {
+                    BasicText("Лимит повторных запросов исчерпан.", style = Type.secondary)
+                }
             } else if (screen.error == null) {
                 MicaLoadingIndicator(diameter = 24.dp)
             }

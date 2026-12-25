@@ -722,7 +722,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             } else {
-                AuthorizationScreen(screen, model::submit, model::retry, ::resetWithAttachmentExport)
+                AuthorizationScreen(screen, model::submit, model::resendCode, model::retry, ::resetWithAttachmentExport)
             }
         }
         }

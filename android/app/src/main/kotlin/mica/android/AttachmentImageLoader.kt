@@ -234,6 +234,7 @@ internal object AttachmentImageLoader {
 
             connection.apply {
 
+                setRequestProperty("User-Agent", MIMP_MEDIA_AGENT)
                 requestMethod = "GET"
 
                 instanceFollowRedirects = false

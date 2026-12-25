@@ -299,6 +299,7 @@ internal object AvatarImages {
         }
 
         try {
+            connection.setRequestProperty("User-Agent", MIMP_MEDIA_AGENT)
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 4000
             connection.readTimeout = 4000

@@ -80,3 +80,7 @@ private val releaseMarkup = Regex(
 
 internal fun parseAndroidRelease(html: String): String? =
     releaseMarkup.findAll(html).map { it.groupValues[1] }.distinct().take(2).toList().singleOrNull()
+
+// Never inherit Android's system HTTP agent, which can include the hardware model and OS build.
+internal val MIMP_MEDIA_AGENT: String
+    get() = "OKMessages/" + mica.network.MicaApplication.VERSION + " (DESKTOP; Mimp; 1280x720)"

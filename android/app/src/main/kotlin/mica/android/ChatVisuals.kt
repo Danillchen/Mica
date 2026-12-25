@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.*
 
 internal enum class Symbol {
     Search, Menu, Close, Back, Pin, Unpin, Reply, Copy, Forward, Edit, Delete, Select, Check,
-    Smile, Send, Clock, Down, Grip, Settings, Attachment, Poll, Folder, More, Arrow, Share, SelectText, Saved, Download
+    Smile, Send, Clock, Down, Grip, Settings, Attachment, Poll, Folder, More, Arrow, Share, SelectText, Saved, Download, Refresh
 }
 
 @Composable
@@ -69,6 +69,10 @@ internal fun LineIcon(symbol: Symbol, size: Dp = 21.dp, color: Color = Palette.i
             Symbol.Smile -> {
                 ring(12, 12, 9.5f); dot(9, 9); dot(15, 9)
                 drawArc(color, 30f, 120f, false, point(7, 7), Size(unit * 10, unit * 10), style = stroke)
+            }
+            Symbol.Refresh -> {
+                drawArc(color, 15f, 315f, false, point(4, 4), Size(unit * 16, unit * 16), style = stroke)
+                line(14, 8, 19, 8, 19, 3)
             }
             Symbol.Clock -> { ring(12, 12, 9.5f); line(12, 6, 12, 12, 16, 14) }
             Symbol.Send -> { line(3, 4, 21, 12, 3, 20, 6, 12, 3, 4); line(6, 12, 14, 12) }

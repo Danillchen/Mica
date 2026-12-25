@@ -267,6 +267,7 @@ internal object OutgoingAttachmentUploader {
         try {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
 
+            connection.setRequestProperty("User-Agent", MIMP_MEDIA_AGENT)
             connection.requestMethod = "POST"
             connection.doOutput = true
 

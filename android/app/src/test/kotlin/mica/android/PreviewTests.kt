@@ -11,6 +11,11 @@ class PreviewTests {
         val fields = profile.userAgent(web = false).fields
         assertEquals(mica.protocol.Value.Text("DESKTOP"), fields["deviceType"])
         assertEquals(mica.protocol.Value.Text("Mimp"), fields["deviceName"])
+        assertEquals(setOf("deviceType", "deviceName", "appVersion", "buildNumber", "locale",
+            "deviceLocale", "timezone", "screen"), fields.keys)
+        assertEquals(mica.protocol.Value.Text("1280x720"), fields["screen"])
+        assertEquals(mica.protocol.Value.Text("UTC"), fields["timezone"])
+        assertEquals("OKMessages/" + mica.network.MicaApplication.VERSION + " (DESKTOP; Mimp; 1280x720)", MIMP_MEDIA_AGENT)
         assertEquals(device, profile.installationId)
         assertEquals(instance, profile.instanceId)
     }

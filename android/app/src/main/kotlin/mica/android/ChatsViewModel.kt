@@ -73,7 +73,8 @@ internal data class ChatScreen(
     val sessionEpoch: Long = 0L,
     val retryable: Boolean = false,
     val localAccountId: String? = null,
-    val passwordEnabled: Boolean = false
+    val passwordEnabled: Boolean = false,
+    val resendAt: Long? = null
 )
 
 internal interface SessionVault {
@@ -87,7 +88,10 @@ internal class ChatRepository(
     private val checkRelease: (force: Boolean) -> Unit = {},
     private val createNetwork: () -> Network
 ) {
-    private class Prompt(val form: AuthForm) {
+    private class Prompt(val form: AuthForm, val challenge: CodeChallenge?) {
+        val resendAt = challenge?.takeIf { it.canResend }?.let {
+            android.os.SystemClock.elapsedRealtime() + it.delayMillis
+        }
         val values = ArrayBlockingQueue<CharArray>(1)
     }
 
@@ -1248,6 +1252,16 @@ internal class ChatRepository(
             }
         }
 
+    fun resendCode() {
+        val prompt = waiting.get() ?: return
+        synchronized(prompt) {
+            val due = prompt.resendAt ?: return
+            if (android.os.SystemClock.elapsedRealtime() < due || !waiting.compareAndSet(prompt, null)) return
+            prompt.challenge!!.requestResend()
+            prompt.values.offer(CharArray(0))
+        }
+    }
+
     fun submit(form: AuthForm, input: String) {
         val prompt = waiting.get() ?: return
         synchronized(prompt) {
@@ -1283,6 +1297,7 @@ internal class ChatRepository(
                 resetAvailable = saved != null
                 if (saved == null) {
                     var serverCode: String? = null
+                var smsExplanation: String? = null
                     var releaseChecked = false
                     val flow = PhoneAuthorization { request ->
                         if (!releaseChecked) {
@@ -1300,9 +1315,10 @@ internal class ChatRepository(
                     NetDiagnostics.write("$stage START")
                         val reply = active.request(request.opcode, request.body, 10000).get(11, TimeUnit.SECONDS)
                         serverCode = NetDiagnostics.reply(stage, reply)
+                    smsExplanation = smsRejectionExplanation(reply)
                         reply
                     }
-                    val result = flow.login(read = { kind ->
+                    val result = flow.loginInteractive(readCode = { read(AuthForm.Code, it) }, read = { kind ->
                         val form = when (kind) {
                             PhoneInput.NUMBER -> AuthForm.Phone
                             PhoneInput.CODE -> AuthForm.Code
@@ -1313,7 +1329,7 @@ internal class ChatRepository(
                     NetDiagnostics.write("AUTH RESULT $result")
                     if (result != PhoneResult.AUTHORIZED) {
                         if (serverCode == "client.unsupported-version") checkRelease(true)
-                        stateFlow.value = ChatScreen(Connection.Offline, error = authorizationError(result, serverCode))
+                        stateFlow.value = ChatScreen(Connection.Offline, error = smsExplanation ?: authorizationError(result, serverCode))
                         return@runInterruptible
                     }
                     authStage = null
@@ -1507,13 +1523,16 @@ internal class ChatRepository(
         return active
     }
 
-    private fun read(form: AuthForm): CharArray? {
-        val prompt = Prompt(form)
+    private fun read(form: AuthForm, challenge: CodeChallenge? = null): CharArray? {
+        val prompt = Prompt(form, challenge)
         waiting.set(prompt)
-        stateFlow.value = ChatScreen(if (network == null) Connection.Offline else Connection.Authorizing, form = form)
+        stateFlow.value = ChatScreen(if (network == null) Connection.Offline else Connection.Authorizing, form = form, resendAt = prompt.resendAt)
         var accepted: CharArray? = null
         try {
-            val deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(3)
+            // MAX can duplicate an in-app code by SMS after five minutes.
+            val waitMillis = if (challenge == null) 180_000L else
+                maxOf(600_000L, if (challenge.canResend) challenge.delayMillis + 180_000L else 0L)
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMillis)
             while (System.nanoTime() < deadline) {
                 val active = network
                 if (active != null && active.state != ConnectionState.OPEN) {
@@ -3959,6 +3978,7 @@ internal class ChatsViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
+    fun resendCode() = repository.resendCode()
     fun submit(form: AuthForm, value: String) = repository.submit(form, value)
 
     init {

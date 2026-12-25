@@ -27,7 +27,7 @@ internal object NetDiagnostics {
         write("$stage REPLY opcode=${packet.opcode} cmd=${packet.command} seq=${packet.sequence}" +
             " status=${if (packet.command == 1 && error == null) "OK" else "REJECTED"}" +
             if (raw != null) " code=${code ?: "unrecognized"}" else "")
-        if (packet.opcode in 17..18) write(phoneReplyShape(packet))
+        if (packet.opcode in 17..18) write(phoneReplyShape(packet).replace("token:", "token/"))
         return code
     }
 
@@ -105,4 +105,14 @@ private fun valueKind(value: Value): String = when (value) {
     is Value.Array -> "array"
     is Value.Object -> "map"
     else -> "binary"
+}
+
+// For the owner's screen only. Never log server prose or use it to authorize a session.
+internal fun smsRejectionExplanation(packet: Packet): String? {
+    if (packet.opcode != 18 || packet.command != 3) return null
+    val fields = (packet.body as? Value.Object)?.fields ?: return null
+    val message = (fields["localizedMessage"] as? Value.Text)?.value
+        ?.filterNot { it.isISOControl() || it.category == CharCategory.FORMAT }
+        ?.trim()?.take(320)?.takeIf { it.isNotBlank() } ?: return null
+    return "Ответ MAX при проверке кода\n$message"
 }
